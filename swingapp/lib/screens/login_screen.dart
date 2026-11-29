@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:mobile_scanner/mobile_scanner.dart';
 import '../main.dart';
 import '../services/api_service.dart';
+import 'account_recovery_screen.dart';
 
 class LoginScreen extends StatefulWidget {
   LoginScreen({super.key});
@@ -397,6 +398,23 @@ class _ManualTabState extends State<_ManualTab> {
       SizedBox(width: double.infinity,
         child: GBtn('Se connecter',
             onTap: _loading ? null : _login, loading: _loading)),
+      SizedBox(height: 6),
+      TextButton(
+        onPressed: _loading
+            ? null
+            : () => Navigator.of(context).push(MaterialPageRoute(
+                  builder: (_) => const AccountRecoveryScreen(),
+                )),
+        child: Text(
+          'Identifiants oubliés ?',
+          style: TextStyle(
+            color: Sp.g2,
+            fontSize: 13,
+            fontWeight: FontWeight.w600,
+          ),
+        ),
+      ),
+      SizedBox(height: 12),
     ]),
   );
 }

@@ -23,6 +23,7 @@ part 'api/api_stats.dart';
 part 'api/api_profile.dart';
 part 'api/api_radio.dart';
 part 'api/api_offline.dart';
+part 'api/api_recovery.dart';
 
 
 // ── Fonctions top-level pour compute() ────────────────────────────────────────
