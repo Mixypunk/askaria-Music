@@ -4,6 +4,7 @@ import 'package:provider/provider.dart';
 import '../models/playlist.dart';
 import '../models/song.dart';
 import '../services/api_service.dart';
+import '../services/server_status.dart';
 import '../providers/player_provider.dart';
 import '../providers/downloads_provider.dart';
 import '../widgets/song_tile.dart';
@@ -307,6 +308,22 @@ class _PlaylistDetailScreenState extends State<PlaylistDetailScreen> {
 
   Future<void> _load() async {
     setState(() { _loading = true; _error = null; });
+
+    // Hors ligne : lecture directe de la copie locale (aucune attente réseau).
+    if (ServerStatus.instance.isOffline) {
+      final offline =
+          await context.read<DownloadsProvider>().getOfflinePlaylistTracks(_playlist.id);
+      if (!mounted) return;
+      setState(() {
+        _tracks = offline;
+        _loading = false;
+        _error = offline.isEmpty
+            ? 'Aucun titre téléchargé pour cette playlist.'
+            : null;
+      });
+      return;
+    }
+
     try {
       _tracks = await SwingApiService().getPlaylistTracks(_playlist.id);
     } catch (e) {
@@ -433,8 +450,9 @@ class _PlaylistDetailScreenState extends State<PlaylistDetailScreen> {
               ? Center(child: Text(_error!, style: TextStyle(color: Colors.red)))
               : _tracks.isEmpty
                   ? Center(child: Text('Playlist vide', style: TextStyle(color: Sp.white70)))
-                  : widget.readOnly
-                      // Lecture seule → liste simple (playlist d'un autre user)
+                  : (widget.readOnly || ServerStatus.instance.isOffline)
+                      // Lecture seule → liste simple (playlist d'un autre user
+                      // ou mode hors connexion : pas de réordonnancement).
                       ? ListView.builder(
                           itemCount: _tracks.length,
                           itemBuilder: (ctx, i) => SongTile(

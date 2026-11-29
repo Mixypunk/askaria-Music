@@ -48,6 +48,24 @@ class DownloadsProvider extends ChangeNotifier {
   bool isDownloaded(String hash) => _downloadedHashes.contains(hash);
   bool isPlaylistOffline(String playlistId) => _offlinePlaylists.contains(playlistId);
 
+  // ── Helpers playlist hors ligne ─────────────────────────────────────────────
+  static String _safePlaylistId(String id) =>
+      id.replaceAll(RegExp(r'[^a-zA-Z0-9_-]'), '_');
+
+  /// Marque la playlist comme disponible hors ligne (persisté).
+  Future<void> _registerOfflinePlaylist(String playlistId) async {
+    if (playlistId.isEmpty) return;
+    if (!_offlinePlaylists.add(playlistId)) return;
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setStringList('offline_playlists', _offlinePlaylists.toList());
+  }
+
+  Future<void> _unregisterOfflinePlaylist(String playlistId) async {
+    if (!_offlinePlaylists.remove(playlistId)) return;
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setStringList('offline_playlists', _offlinePlaylists.toList());
+  }
+
   Future<void> loadOfflineData() async {
     try {
       final dir = await getApplicationDocumentsDirectory();
@@ -62,18 +80,24 @@ class DownloadsProvider extends ChangeNotifier {
       }
 
       final files = offlineDir.listSync().whereType<File>().toList();
+      String fileName(File f) => f.uri.pathSegments.last;
 
-      // 0. Taille réellement occupée (fichiers audio uniquement)
+      // 0. Taille réellement occupée (fichiers audio) + index des hash locaux.
+      final audioHashes = <String>{};
       int total = 0;
       for (final f in files) {
-        if (f.path.endsWith('.meta.json')) continue;
+        final name = fileName(f);
+        if (name.endsWith('.meta.json')) continue;
+        audioHashes.add(name.split('.').first);
         try { total += f.lengthSync(); } catch (_) {}
       }
       _offlineBytes = total;
       
       // 1. Charger les chansons téléchargées
       final songsList = <Song>[];
-      final songMetaFiles = files.where((f) => f.path.endsWith('.meta.json') && !f.path.split('/').last.startsWith('playlist_'));
+      final songMetaFiles = files.where((f) =>
+          fileName(f).endsWith('.meta.json') &&
+          !fileName(f).startsWith('playlist_'));
       for (final f in songMetaFiles) {
         try {
           final content = await f.readAsString();
@@ -95,22 +119,49 @@ class DownloadsProvider extends ChangeNotifier {
 
       // 2. Charger les playlists téléchargées
       final playlistsList = <Playlist>[];
-      final playlistMetaFiles = files.where((f) => f.path.endsWith('.meta.json') && f.path.split('/').last.startsWith('playlist_'));
+      var playlistsChanged = false;
+      final playlistMetaFiles = files.where((f) =>
+          fileName(f).endsWith('.meta.json') &&
+          fileName(f).startsWith('playlist_'));
       for (final f in playlistMetaFiles) {
         try {
           final content = await f.readAsString();
           final meta = json.decode(content) as Map<String, dynamic>;
+          final id = meta['id']?.toString() ?? '';
+          if (id.isEmpty) continue;
+
+          // Ne compter que les titres réellement présents sur le disque.
+          final rawTracks = meta['tracks'];
+          int available = meta['trackCount'] is int
+              ? meta['trackCount'] as int
+              : 0;
+          if (rawTracks is List) {
+            available = rawTracks.where((t) {
+              if (t is! Map) return false;
+              final h = (t['trackhash'] ?? t['hash'])?.toString() ?? '';
+              return audioHashes.contains(h);
+            }).length;
+          }
+
           playlistsList.add(Playlist(
-            id: meta['id']?.toString() ?? '',
+            id: id,
             name: meta['name'] ?? 'Unnamed Playlist',
             description: meta['description'],
-            trackCount: meta['trackCount'] ?? 0,
+            trackCount: available,
             imageHash: meta['imageHash'],
             isPublic: meta['isPublic'] == true,
           ));
+          // Auto-réparation : si la méta existe, la playlist est hors ligne,
+          // même si les préférences ont été perdues/réinitialisées.
+          if (_offlinePlaylists.add(id)) playlistsChanged = true;
         } catch (e) { LoggerService.warning('Silent error caught in downloads_provider.dart', e); }
       }
       _downloadedPlaylists = playlistsList;
+
+      if (playlistsChanged) {
+        final prefs = await SharedPreferences.getInstance();
+        await prefs.setStringList('offline_playlists', _offlinePlaylists.toList());
+      }
 
       _ready = true;
       notifyListeners();
@@ -180,26 +231,36 @@ class DownloadsProvider extends ChangeNotifier {
     }
   }
 
-  Future<void> downloadPlaylist(List<Song> songs, BuildContext context) async {
+  Future<void> downloadPlaylist(
+      Playlist playlist, List<Song> songs, BuildContext context) async {
     if (_isDownloadingPlaylist) return;
     _isDownloadingPlaylist = true;
     notifyListeners();
 
+    // Enregistre la playlist hors ligne AVANT les titres : elle apparaît
+    // immédiatement dans « Hors-ligne », même si tout était déjà téléchargé.
+    await saveOfflinePlaylistMeta(playlist, songs);
+    await loadOfflineData();
+
     final toDownload = songs.where((s) => !isDownloaded(s.hash)).toList();
     if (toDownload.isEmpty) {
-      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
-        content: Text('Toute la playlist est déjà téléchargée'),
-        behavior: SnackBarBehavior.floating,
-      ));
       _isDownloadingPlaylist = false;
       notifyListeners();
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+          content: Text('Playlist disponible hors ligne'),
+          behavior: SnackBarBehavior.floating,
+        ));
+      }
       return;
     }
 
-    ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-      content: Text('Téléchargement de ${toDownload.length} titre(s)...'),
-      behavior: SnackBarBehavior.floating,
-    ));
+    if (context.mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+        content: Text('Téléchargement de ${toDownload.length} titre(s)...'),
+        behavior: SnackBarBehavior.floating,
+      ));
+    }
 
     int count = 0;
     for (final song in toDownload) {
@@ -239,12 +300,17 @@ class DownloadsProvider extends ChangeNotifier {
   Future<void> saveOfflinePlaylistMeta(Playlist playlist, List<Song> tracks) async {
     try {
       final dir = await getApplicationDocumentsDirectory();
-      final file = File('${dir.path}/offline/playlist_${playlist.id}.meta.json');
+      final offlineDir = Directory('${dir.path}/offline');
+      // Le dossier n'existe pas encore si aucune musique n'a été téléchargée.
+      if (!await offlineDir.exists()) await offlineDir.create(recursive: true);
+
+      final file = File(
+          '${offlineDir.path}/playlist_${_safePlaylistId(playlist.id)}.meta.json');
       final data = {
         'id': playlist.id,
         'name': playlist.name,
         'description': playlist.description,
-        'trackCount': playlist.trackCount,
+        'trackCount': tracks.length,
         'imageHash': playlist.imageHash,
         'isPublic': playlist.isPublic,
         'tracks': tracks.map((t) => {
@@ -262,6 +328,9 @@ class DownloadsProvider extends ChangeNotifier {
       };
       await file.writeAsString(json.encode(data));
 
+      // La playlist est désormais disponible hors ligne.
+      await _registerOfflinePlaylist(playlist.id);
+
       // Pochette de playlist (servie par /img/playlist/{id}.webp)
       final api = SwingApiService();
       await prefetchArtwork(
@@ -276,51 +345,67 @@ class DownloadsProvider extends ChangeNotifier {
   Future<void> deleteOfflinePlaylistMeta(String playlistId) async {
     try {
       final dir = await getApplicationDocumentsDirectory();
-      final file = File('${dir.path}/offline/playlist_${playlistId}.meta.json');
+      final file = File(
+          '${dir.path}/offline/playlist_${_safePlaylistId(playlistId)}.meta.json');
       if (file.existsSync()) await file.delete();
     } catch (e) { LoggerService.warning('Silent error caught in downloads_provider.dart', e); }
   }
 
+  /// Titres d'une playlist réellement disponibles sur le disque.
+  ///
+  /// Les titres absents (téléchargement interrompu, fichier supprimé) sont
+  /// ignorés, et le `filepath` renvoyé pointe vers le fichier local : la
+  /// lecture fonctionne sans réseau et le mini-lecteur indique « Lecture locale ».
   Future<List<Song>> getOfflinePlaylistTracks(String playlistId) async {
     try {
       final dir = await getApplicationDocumentsDirectory();
-      final file = File('${dir.path}/offline/playlist_${playlistId}.meta.json');
-      if (!file.existsSync()) return [];
-      
+      final offlineDir = Directory('${dir.path}/offline');
+      final file = File(
+          '${offlineDir.path}/playlist_${_safePlaylistId(playlistId)}.meta.json');
+      if (!await file.exists()) return [];
+
       final content = await file.readAsString();
       final data = json.decode(content) as Map<String, dynamic>;
       final tracks = data['tracks'] as List?;
       if (tracks == null) return [];
-      
-      return tracks.map((t) {
-        final hash = t['trackhash'] ?? t['hash'] ?? '';
-        final fallbackPath = t['filepath'] as String?;
-        return Song(
+
+      // Index des fichiers audio présents (hash → chemin).
+      final localByHash = <String, String>{};
+      if (await offlineDir.exists()) {
+        await for (final entity in offlineDir.list()) {
+          if (entity is! File) continue;
+          final name = entity.uri.pathSegments.last;
+          if (name.endsWith('.meta.json')) continue;
+          localByHash[name.split('.').first] = entity.path;
+        }
+      }
+
+      final result = <Song>[];
+      for (final t in tracks) {
+        if (t is! Map) continue;
+        final hash = (t['trackhash'] ?? t['hash'])?.toString() ?? '';
+        final localPath = localByHash[hash];
+        if (localPath == null) continue; // Titre non téléchargé.
+        result.add(Song(
           hash: hash,
           title: t['title'] ?? 'Unknown',
           artist: t['artist'] ?? 'Unknown Artist',
           album: t['album'] ?? 'Unknown Album',
-          filepath: fallbackPath,
+          filepath: localPath,
           albumHash: t['albumhash'] ?? '',
           artistHash: t['artisthash'] ?? '',
           duration: t['duration'] ?? 0,
           image: t['image'] ?? hash,
-        );
-      }).toList();
+        ));
+      }
+      return result;
     } catch (_) {
       return [];
     }
   }
 
   Future<void> syncPlaylist(Playlist playlist, List<Song> tracks, {BuildContext? context}) async {
-    final playlistId = playlist.id;
-    if (!_offlinePlaylists.contains(playlistId)) {
-      _offlinePlaylists.add(playlistId);
-      final prefs = await SharedPreferences.getInstance();
-      await prefs.setStringList('offline_playlists', _offlinePlaylists.toList());
-      notifyListeners();
-    }
-
+    // Écrit la méta + enregistre la playlist (crée le dossier si nécessaire).
     await saveOfflinePlaylistMeta(playlist, tracks);
     await loadOfflineData();
     
@@ -342,16 +427,10 @@ class DownloadsProvider extends ChangeNotifier {
   }
 
   Future<void> unsyncPlaylist(String playlistId) async {
-    if (_offlinePlaylists.contains(playlistId)) {
-      _offlinePlaylists.remove(playlistId);
-      final prefs = await SharedPreferences.getInstance();
-      await prefs.setStringList('offline_playlists', _offlinePlaylists.toList());
-      
-      await deleteOfflinePlaylistMeta(playlistId);
-      await loadOfflineData();
-      
-      notifyListeners();
-    }
+    await _unregisterOfflinePlaylist(playlistId);
+    await deleteOfflinePlaylistMeta(playlistId);
+    await loadOfflineData();
+    notifyListeners();
   }
 
   Future<void> autoSyncPlaylist(Playlist playlist, List<Song> tracks) async {

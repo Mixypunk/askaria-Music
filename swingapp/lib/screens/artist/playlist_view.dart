@@ -186,8 +186,12 @@ class _PlaylistScreenState extends State<PlaylistScreen> {
             if (_tracks.isNotEmpty) ...[
               Consumer<DownloadsProvider>(
                 builder: (ctx, dl, _) {
-                  final toDownload = _tracks.where((s) => !dl.isDownloaded(s.hash)).length;
-                  final isDone = toDownload == 0;
+                  final allDownloaded =
+                      _tracks.every((s) => dl.isDownloaded(s.hash));
+                  // « Terminé » seulement si la playlist est aussi enregistrée
+                  // hors ligne (méta) — pas juste si les titres existent.
+                  final isDone =
+                      allDownloaded && dl.isPlaylistOffline(_playlist.id);
                   if (dl.isDownloadingPlaylist) {
                     return Padding(
                       padding: EdgeInsets.only(right: 8),
@@ -212,7 +216,7 @@ class _PlaylistScreenState extends State<PlaylistScreen> {
                   return IconButton(
                     icon: Icon(Icons.download_rounded, color: Sp.white70, size: 22),
                     tooltip: 'Télécharger',
-                    onPressed: () => dl.downloadPlaylist(_tracks, context),
+                    onPressed: () => dl.downloadPlaylist(_playlist, _tracks, context),
                   );
                 },
               ),
