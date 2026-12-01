@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import '../main.dart';
@@ -30,6 +32,16 @@ class _AccountRecoveryScreenState extends State<AccountRecoveryScreen> {
   String? _error;
   String? _info;
 
+  // Paramètres lus depuis GET /auth/recover/status (valeurs par défaut si le
+  // serveur est injoignable ou trop ancien).
+  int _minPasswordLength = 8;
+  int _codeTtlMinutes = 15;
+  int _cooldownSeconds = 60;
+
+  // Compte à rebours avant de pouvoir redemander un code.
+  Timer? _resendTimer;
+  int _resendIn = 0;
+
   @override
   void initState() {
     super.initState();
@@ -38,6 +50,7 @@ class _AccountRecoveryScreenState extends State<AccountRecoveryScreen> {
 
   @override
   void dispose() {
+    _resendTimer?.cancel();
     _email.dispose();
     _code.dispose();
     _pwd.dispose();
@@ -46,8 +59,40 @@ class _AccountRecoveryScreenState extends State<AccountRecoveryScreen> {
   }
 
   Future<void> _checkServer() async {
-    final enabled = await SwingApiService().isAccountRecoveryEnabled();
-    if (mounted) setState(() => _serverEnabled = enabled);
+    final status = await SwingApiService().fetchAccountRecoveryStatus();
+    if (!mounted) return;
+    setState(() {
+      _serverEnabled = status?.enabled;
+      if (status != null) {
+        _minPasswordLength = status.minPasswordLength;
+        _codeTtlMinutes = status.codeTtlMinutes;
+        _cooldownSeconds = status.requestCooldownSeconds;
+      }
+    });
+  }
+
+  void _startCooldown() {
+    _resendTimer?.cancel();
+    if (_cooldownSeconds <= 0) {
+      setState(() => _resendIn = 0);
+      return;
+    }
+    setState(() => _resendIn = _cooldownSeconds);
+    _resendTimer = Timer.periodic(const Duration(seconds: 1), (timer) {
+      if (!mounted) {
+        timer.cancel();
+        return;
+      }
+      setState(() {
+        _resendIn = _resendIn > 0 ? _resendIn - 1 : 0;
+      });
+      if (_resendIn <= 0) timer.cancel();
+    });
+  }
+
+  void _cancelCooldown() {
+    _resendTimer?.cancel();
+    _resendIn = 0;
   }
 
   bool _validEmail(String value) =>
@@ -87,12 +132,19 @@ class _AccountRecoveryScreenState extends State<AccountRecoveryScreen> {
         _step = 1;
         _info = message;
       });
+      _startCooldown();
     } catch (e) {
       if (!mounted) return;
+      final text = _cleanError(e);
       setState(() {
         _loading = false;
-        _error = _cleanError(e);
+        _error = text;
       });
+      // Le serveur applique un délai entre deux demandes : on évite de
+      // laisser l'utilisateur relancer immédiatement dans le vide.
+      if (text.toLowerCase().contains('trop de demandes')) {
+        _startCooldown();
+      }
     }
   }
 
@@ -104,9 +156,10 @@ class _AccountRecoveryScreenState extends State<AccountRecoveryScreen> {
       setState(() => _error = 'Le code doit contenir exactement 6 chiffres.');
       return;
     }
-    if (_pwd.text.length < 8) {
+    if (_pwd.text.length < _minPasswordLength) {
       setState(() => _error =
-          'Le nouveau mot de passe doit contenir au moins 8 caractères.');
+          'Le nouveau mot de passe doit contenir au moins '
+          '$_minPasswordLength caractères.');
       return;
     }
     if (_pwd.text != _pwd2.text) {
@@ -142,6 +195,7 @@ class _AccountRecoveryScreenState extends State<AccountRecoveryScreen> {
   }
 
   void _restart() {
+    _cancelCooldown();
     setState(() {
       _step = 0;
       _code.clear();
@@ -230,6 +284,10 @@ class _AccountRecoveryScreenState extends State<AccountRecoveryScreen> {
                       ],
                       const SizedBox(height: 24),
                       _buildButton(),
+                      if (_step == 1) ...[
+                        const SizedBox(height: 4),
+                        _buildResendRow(),
+                      ],
                       const SizedBox(height: 20),
                       _buildHelpText(),
                     ],
@@ -324,7 +382,7 @@ class _AccountRecoveryScreenState extends State<AccountRecoveryScreen> {
         const SizedBox(height: 12),
         _RecoveryField(
           controller: _pwd,
-          hint: 'Nouveau mot de passe (8 caractères min.)',
+          hint: 'Nouveau mot de passe ($_minPasswordLength caractères min.)',
           icon: Icons.lock_outline_rounded,
           obscureText: _obscure,
           textInputAction: TextInputAction.next,
@@ -352,8 +410,8 @@ class _AccountRecoveryScreenState extends State<AccountRecoveryScreen> {
         ),
         const SizedBox(height: 14),
         Text(
-          'Le code expire après 15 minutes et ne peut être utilisé qu\'une '
-          'seule fois.',
+          'Le code expire après $_codeTtlMinutes minutes et ne peut être '
+          'utilisé qu\'une seule fois.',
           style: TextStyle(color: Sp.white40, fontSize: 11, height: 1.4),
         ),
       ],
@@ -375,13 +433,37 @@ class _AccountRecoveryScreenState extends State<AccountRecoveryScreen> {
     );
   }
 
+  Widget _buildResendRow() {
+    final canResend = !_loading && _resendIn == 0;
+    return Center(
+      child: TextButton.icon(
+        onPressed: canResend ? _sendCode : null,
+        icon: Icon(
+          Icons.refresh_rounded,
+          size: 18,
+          color: canResend ? Sp.g2 : Sp.white40,
+        ),
+        label: Text(
+          _resendIn > 0
+              ? 'Renvoyer le code dans ${_resendIn}s'
+              : 'Renvoyer le code',
+          style: TextStyle(
+            color: canResend ? Sp.g2 : Sp.white40,
+            fontSize: 13,
+            fontWeight: FontWeight.w600,
+          ),
+        ),
+      ),
+    );
+  }
+
   Widget _buildHelpText() {
     return Text(
       _step == 0
           ? 'Aucune adresse email sur ton compte ? Demande à l\'administrateur '
             'du serveur de réinitialiser ton mot de passe.'
           : 'Pense à vérifier tes spams. Si le code n\'arrive pas, tu peux '
-            'recommencer la demande dans une minute.',
+            'renvoyer une demande une fois le délai écoulé.',
       textAlign: TextAlign.center,
       style: TextStyle(color: Sp.white40, fontSize: 12, height: 1.45),
     );

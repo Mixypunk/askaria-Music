@@ -1,5 +1,40 @@
 part of '../api_service.dart';
 
+/// Paramètres de récupération exposés par `GET /auth/recover/status`.
+///
+/// L'interface mobile s'appuie dessus pour rester alignée sur la
+/// configuration réelle du serveur (longueur minimale du mot de passe,
+/// durée de vie du code, délai avant de pouvoir redemander un email).
+class AccountRecoveryStatus {
+  final bool enabled;
+  final int codeTtlMinutes;
+  final int minPasswordLength;
+  final int requestCooldownSeconds;
+
+  const AccountRecoveryStatus({
+    required this.enabled,
+    required this.codeTtlMinutes,
+    required this.minPasswordLength,
+    required this.requestCooldownSeconds,
+  });
+
+  factory AccountRecoveryStatus.fromJson(Map<String, dynamic> json) {
+    return AccountRecoveryStatus(
+      enabled: json['enabled'] == true,
+      codeTtlMinutes: _recoveryAsInt(json['code_ttl_minutes'], 15),
+      minPasswordLength: _recoveryAsInt(json['min_password_length'], 8),
+      requestCooldownSeconds:
+          _recoveryAsInt(json['request_cooldown_seconds'], 60),
+    );
+  }
+}
+
+int _recoveryAsInt(dynamic value, int fallback) {
+  if (value is int) return value;
+  if (value is num) return value.toInt();
+  return int.tryParse('${value ?? ''}') ?? fallback;
+}
+
 /// Récupération de compte : mot de passe et/ou nom d'utilisateur oubliés.
 ///
 /// Flux :
@@ -8,7 +43,8 @@ part of '../api_service.dart';
 ///   2. `POST /auth/reset-password` → code + nouveau mot de passe.
 ///
 /// La réponse de l'étape 1 est volontairement générique (pas d'énumération
-/// des comptes). Le code expire après 15 minutes et est à usage unique.
+/// des comptes). Le code est à usage unique et sa durée de vie vient de
+/// `GET /auth/recover/status`.
 extension ApiRecovery on SwingApiService {
   Map<String, dynamic> _recoveryJson(http.Response r) {
     try {
@@ -20,20 +56,27 @@ extension ApiRecovery on SwingApiService {
     return {};
   }
 
-  /// Indique si le serveur a configuré l'envoi d'emails.
+  /// Récupère la configuration de récupération du serveur.
   /// Retourne `null` si le serveur est injoignable (état inconnu).
-  Future<bool?> isAccountRecoveryEnabled() async {
+  Future<AccountRecoveryStatus?> fetchAccountRecoveryStatus() async {
     try {
       final r = await _client
           .get(Uri.parse('$_baseUrl/auth/recover/status'))
           .timeout(const Duration(seconds: 8));
       if (r.statusCode == 200) {
-        return _recoveryJson(r)['enabled'] == true;
+        return AccountRecoveryStatus.fromJson(_recoveryJson(r));
       }
     } catch (e) {
       LoggerService.warning('Silent error caught in api_recovery.dart', e);
     }
     return null;
+  }
+
+  /// Indique si le serveur a configuré l'envoi d'emails.
+  /// Retourne `null` si le serveur est injoignable (état inconnu).
+  Future<bool?> isAccountRecoveryEnabled() async {
+    final status = await fetchAccountRecoveryStatus();
+    return status?.enabled;
   }
 
   /// Demande l'envoi du nom d'utilisateur + code de réinitialisation.
