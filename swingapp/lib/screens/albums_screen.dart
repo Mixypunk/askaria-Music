@@ -25,7 +25,7 @@ class _AlbumsScreenState extends State<AlbumsScreen> {
   Future<void> _load() async {
     setState(() { _loading = true; _error = null; });
     try {
-      _albums = await SwingApiService().getAlbums(limit: 200);
+      _albums = await SwingApiService().getAllAlbums();
     } catch (e) {
       if (mounted) {
         final dlSongs = context.read<DownloadsProvider>().downloadedSongs;

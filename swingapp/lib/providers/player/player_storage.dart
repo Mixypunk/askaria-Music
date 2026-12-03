@@ -118,6 +118,8 @@ extension PlayerStorage on PlayerProvider {
       final savedIndex  = prefs.getInt('queue_index') ?? 0;
       final savedPos    = prefs.getInt('queue_position') ?? 0;
       if (queueJson == null || queueJson.isEmpty) return;
+      // L'utilisateur a lancé un titre pendant le chargement : on abandonne.
+      if (_userStartedPlayback) return;
 
       final decoded = json.decode(queueJson) as List<dynamic>;
       final restored = decoded
@@ -127,11 +129,13 @@ extension PlayerStorage on PlayerProvider {
 
       _queue = restored;
       _currentIndex = savedIndex.clamp(0, restored.length - 1);
+      _queueVersion++;
 
       // Construire la playlist avec _buildSourceAsync → token frais garanti.
       // _buildSource (sync) utilisait _streamToken qui est null au redémarrage
       // et ne demande jamais de nouveau token → l'audio échoue après 1h.
       final sources = await Future.wait(_queue.map(_buildSourceAsync));
+      if (_userStartedPlayback || _disposed) return;
       await _playlist.addAll(sources);
       await _player.setAudioSource(
         _playlist,
@@ -150,6 +154,33 @@ extension PlayerStorage on PlayerProvider {
     }
   }
 
+  String _queueToJson() => json.encode(_queue.map((s) => {
+        'trackhash': s.hash, 'hash': s.hash, 'title': s.title,
+        'artist': s.artist, 'album': s.album, 'albumhash': s.albumHash,
+        'artisthash': s.artistHash, 'duration': s.duration,
+        'filepath': s.filepath, 'image': s.image,
+      }).toList());
+
+  Future<void> _writeQueueToPrefs() async {
+    if (_queue.isEmpty) return;
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString('queue_json', _queueToJson());
+    await prefs.setInt('queue_index', _currentIndex);
+    await prefs.setInt('queue_position', _position.inSeconds);
+  }
+
+  /// Écriture immédiate, sans debounce : appelée à la fermeture de l'app pour
+  /// ne pas perdre la dernière position (le timer de 1 s était annulé).
+  Future<void> _persistQueueNow() async {
+    if (_queue.isEmpty) return;
+    _persistDebounce?.cancel();
+    try {
+      await _writeQueueToPrefs();
+    } catch (e) {
+      LoggerService.warning('Silent error caught in player_provider.dart', e);
+    }
+  }
+
   Future<void> _persistQueue() async {
     if (_queue.isEmpty) return;
     // Debounce : évite d'écrire sur disque à chaque tick de la seekbar
@@ -157,16 +188,7 @@ extension PlayerStorage on PlayerProvider {
     _persistDebounce = Timer(const Duration(seconds: 1), () async {
       if (_disposed || _queue.isEmpty) return;
       try {
-        final prefs = await SharedPreferences.getInstance();
-        final queueJson = json.encode(_queue.map((s) => {
-          'trackhash': s.hash, 'hash': s.hash, 'title': s.title,
-          'artist': s.artist, 'album': s.album, 'albumhash': s.albumHash,
-          'artisthash': s.artistHash, 'duration': s.duration,
-          'filepath': s.filepath, 'image': s.image,
-        }).toList());
-        await prefs.setString('queue_json', queueJson);
-        await prefs.setInt('queue_index', _currentIndex);
-        await prefs.setInt('queue_position', _position.inSeconds);
+        await _writeQueueToPrefs();
       } catch (e) { LoggerService.warning('Silent error caught in player_provider.dart', e); }
     });
   }

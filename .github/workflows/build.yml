@@ -51,7 +51,7 @@ jobs:
           echo "version=$VERSION"                  >> $GITHUB_OUTPUT
           echo "build=$BUILD"                      >> $GITHUB_OUTPUT
           echo "tag=v$VERSION"                     >> $GITHUB_OUTPUT
-          echo "apk_name=AskaSound V$VERSION.apk"  >> $GITHUB_OUTPUT
+          echo "apk_name=AskaSound-v$VERSION.apk"  >> $GITHUB_OUTPUT
 
       # ── Injecter version dans pubspec.yaml ────────────────────────────
       - name: Update pubspec version

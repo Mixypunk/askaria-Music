@@ -142,7 +142,7 @@ class _AlbumScreenState extends State<AlbumScreen> {
   void _play({required bool shuffle}) {
     if (_tracks.isEmpty) return;
     final p = context.read<PlayerProvider>();
-    if (shuffle) p.toggleShuffle();
+    if (shuffle != p.shuffle) p.toggleShuffle();
     p.playSong(_tracks.first, queue: _tracks, index: 0);
     Navigator.pop(context);
   }

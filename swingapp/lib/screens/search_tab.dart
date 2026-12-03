@@ -21,6 +21,9 @@ class _SearchTabState extends State<SearchTab>
   final _ctrl  = TextEditingController();
   final _focus = FocusNode();
   Timer? _debounce;
+  // Incrémenté à chaque recherche : une réponse lente ne doit pas écraser
+  // les résultats d'une requête plus récente.
+  int _searchGeneration = 0;
 
   List<Song>   _tracks  = [];
   List<Album>  _albums  = [];
@@ -56,17 +59,20 @@ class _SearchTabState extends State<SearchTab>
   }
 
   void _selectCategory(String keyword) {
-    if (_activeCategory == keyword) {
+    // La chip « Tous » vaut '' mais l'état « aucun filtre » est `null`.
+    final cat = keyword.isEmpty ? null : keyword;
+    if (_activeCategory == cat) {
       setState(() => _activeCategory = null);
       _onChanged(_ctrl.text);
       return;
     }
-    setState(() { _activeCategory = keyword; _loading = true; });
+    setState(() { _activeCategory = cat; _loading = true; });
     _debounce?.cancel();
     _debounce = Timer(Duration(milliseconds: 200), _search);
   }
 
   Future<void> _search() async {
+    final generation = ++_searchGeneration;
     final base  = _ctrl.text.trim();
     final cat   = _activeCategory ?? '';
     final query = [base, cat].where((s) => s.isNotEmpty).join(' ');
@@ -78,7 +84,8 @@ class _SearchTabState extends State<SearchTab>
     try {
       if (_filter == 'deezer') {
         final deezerSongs = await SwingApiService().searchDeezer(query);
-        if (mounted) setState(() {
+        if (!mounted || generation != _searchGeneration) return;
+        setState(() {
           _tracks  = deezerSongs;
           _albums  = [];
           _artists = [];
@@ -91,6 +98,7 @@ class _SearchTabState extends State<SearchTab>
         SwingApiService().searchSongs(query),
         SwingApiService().searchTop(query),
       ]).timeout(Duration(seconds: 8));
+      if (!mounted || generation != _searchGeneration) return;
 
       final songs = results[0] as List<Song>;
       final topData = results[1] as Map<String, dynamic>;
@@ -106,14 +114,15 @@ class _SearchTabState extends State<SearchTab>
         artists = rawArtists.map((e) => Artist.fromJson(e as Map<String, dynamic>)).toList();
       }
 
-      if (mounted) setState(() {
+      if (!mounted || generation != _searchGeneration) return;
+      setState(() {
         _tracks  = songs;
         _albums  = albums;
         _artists = artists;
         _loading = false;
       });
     } catch (_) {
-      if (mounted) _searchLocal(query);
+      if (mounted && generation == _searchGeneration) _searchLocal(query);
     }
   }
 

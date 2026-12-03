@@ -1,6 +1,6 @@
-import 'dart:io';
 import 'dart:ui';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 import '../main.dart';
 import '../providers/player_provider.dart';
@@ -75,7 +75,9 @@ class _RootScreenState extends State<RootScreen>
           ));
           return;
         }
-        exit(0);
+        // `SystemNavigator.pop()` laisse Android terminer proprement l'activité
+        // (cycle de vie, sauvegarde de session), contrairement à exit(0).
+        SystemNavigator.pop();
       },
       child: Scaffold(
         backgroundColor: Sp.bg,

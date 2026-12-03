@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'package:crypto/crypto.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -20,11 +21,14 @@ class UpdateInfo {
   final String tagName;
   final String downloadUrl;
   final String releaseNotes;
+  /// Empreinte SHA-256 publiée par GitHub (`assets[].digest`), si présente.
+  final String? sha256;
   const UpdateInfo({
     required this.version,
     required this.tagName,
     required this.downloadUrl,
     required this.releaseNotes,
+    this.sha256,
   });
 }
 
@@ -70,10 +74,16 @@ class UpdateService {
       // Trouver l'APK
       final assets = data['assets'] as List<dynamic>? ?? [];
       String? apkUrl;
+      String? apkSha256;
       for (final a in assets) {
         final name = (a['name'] as String? ?? '').toLowerCase();
         if (name.endsWith('.apk')) {
           apkUrl = a['browser_download_url'] as String?;
+          // GitHub publie `digest: "sha256:<hex>"` depuis 2024.
+          final digest = a['digest'] as String?;
+          if (digest != null && digest.toLowerCase().startsWith('sha256:')) {
+            apkSha256 = digest.substring(7).toLowerCase();
+          }
           break;
         }
       }
@@ -84,6 +94,7 @@ class UpdateService {
         tagName:      tagName,
         downloadUrl:  apkUrl,
         releaseNotes: data['body'] as String? ?? '',
+        sha256:       apkSha256,
       );
     } catch (e) {
       debugPrint('Update check error: $e');
@@ -163,6 +174,16 @@ class UpdateService {
         header[2] != 0x03 || header[3] != 0x04) {
       await file.delete();
       throw Exception('Fichier corrompu ou altéré : signature APK invalide.');
+    }
+
+    // 5. Empreinte SHA-256 : si GitHub publie un digest, il doit correspondre.
+    final expected = info.sha256;
+    if (expected != null && expected.isNotEmpty) {
+      final actual = (await sha256.bind(file.openRead()).first).toString();
+      if (actual.toLowerCase() != expected) {
+        await file.delete();
+        throw Exception('APK rejeté : empreinte SHA-256 invalide.');
+      }
     }
 
     debugPrint('APK sécurisé téléchargé : $path ($length bytes)');

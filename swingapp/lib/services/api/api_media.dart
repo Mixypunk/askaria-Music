@@ -44,24 +44,35 @@ extension ApiMedia on SwingApiService {
     final effectiveQuality = quality ?? NetworkQualityService.instance.currentQuality;
     final bitrate = _bitrateForQuality(effectiveQuality);
     final token = await _getStreamToken();
+    final auth = token.isEmpty ? '' : '&token=$token';
     if (filepath != null && filepath.isNotEmpty) {
       final encoded = Uri.encodeComponent(filepath);
-      return '$_baseUrl/file/$trackHash/legacy?filepath=$encoded&bitrate=$bitrate&token=$token';
+      return '$_baseUrl/file/$trackHash/legacy?filepath=$encoded&bitrate=$bitrate$auth';
     }
-    return '$_baseUrl/file/$trackHash/legacy?bitrate=$bitrate&token=$token';
+    return '$_baseUrl/file/$trackHash/legacy?bitrate=$bitrate$auth';
   }
 
-  // Compatibilité sync (utilisé dans les endroits qui ne peuvent pas await)
+  // Compatibilité sync (utilisé dans les endroits qui ne peuvent pas await).
+  //
+  // SÉCURITÉ : n'inclut JAMAIS l'access token. Si aucun stream token n'est
+  // disponible, l'URL part sans `token` et l'authentification se fait par
+  // l'en-tête `Authorization` (`authHeaders`), que le serveur priorise
+  // (auth.get_current_user lit le header avant le query param).
   String getStreamUrl(String trackHash,
       {String? filepath, String? quality}) {
     final effectiveQuality = quality ?? NetworkQualityService.instance.currentQuality;
     final bitrate = _bitrateForQuality(effectiveQuality);
-    final token = _streamToken ?? _accessToken ?? '';
+    final token = (_streamToken != null &&
+            _streamTokenExpiry != null &&
+            _streamTokenExpiry!.isAfter(DateTime.now()))
+        ? _streamToken
+        : null;
+    final auth = (token == null || token.isEmpty) ? '' : '&token=$token';
     if (filepath != null && filepath.isNotEmpty) {
       final encoded = Uri.encodeComponent(filepath);
-      return '$_baseUrl/file/$trackHash/legacy?filepath=$encoded&bitrate=$bitrate&token=$token';
+      return '$_baseUrl/file/$trackHash/legacy?filepath=$encoded&bitrate=$bitrate$auth';
     }
-    return '$_baseUrl/file/$trackHash/legacy?bitrate=$bitrate&token=$token';
+    return '$_baseUrl/file/$trackHash/legacy?bitrate=$bitrate$auth';
   }
 
   Future<List<Song>> searchDeezer(String query) async {

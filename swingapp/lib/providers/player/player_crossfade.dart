@@ -13,10 +13,25 @@ extension PlayerCrossfade on PlayerProvider {
     _crossfadeSeconds = prefs.getInt('crossfade_seconds') ?? 0;
   }
 
+  /// Annule un éventuel crossfade en cours (changement de titre, seek,
+  /// pause…) et restaure le volume. Sans cela, un timer lancé avant l'action
+  /// continuait et appelait `next()` au milieu de la nouvelle piste.
+  void _cancelCrossfade() {
+    _crossfadeTimer?.cancel();
+    _crossfadeTimer = null;
+    if (_crossfading) {
+      _crossfading = false;
+      _player.setVolume(_volume);
+    }
+  }
+
   /// Démarre le fondu sortant et enchaîne sur le titre suivant.
   /// Appelé [_crossfadeSeconds] secondes avant la fin du titre.
   Future<void> _startCrossfade() async {
     if (_crossfading || _crossfadeSeconds <= 0) return;
+    // En répétition d'un seul titre, le crossfade ne doit pas passer au
+    // suivant.
+    if (_repeatMode == RepeatMode.one) return;
     if (!_player.hasNext && _repeatMode != RepeatMode.all) return;
     _crossfading = true;
 
@@ -32,10 +47,11 @@ extension PlayerCrossfade on PlayerProvider {
       if (ratio >= 1.0 || !mounted) {
         t.cancel();
         _crossfading = false;
-        // Passer au titre suivant et remettre le volume
+        if (!mounted) return;
+        // Passer au titre suivant SANS restaurer le volume (sinon saut
+        // audible à plein volume), puis fondre depuis 0.
         await _player.setVolume(0);
-        await next();
-        // Fade in
+        await next(restoreVolume: false);
         await _fadeIn(startVol);
         return;
       }
@@ -56,9 +72,5 @@ extension PlayerCrossfade on PlayerProvider {
     }
     if (_fadeId == currentFadeId && mounted) await _player.setVolume(targetVolume);
   }
-
-  PlayerProvider() {
-    _initPlayer();
-}
 
 }

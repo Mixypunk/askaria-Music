@@ -88,6 +88,11 @@ class DownloadsProvider extends ChangeNotifier {
       for (final f in files) {
         final name = fileName(f);
         if (name.endsWith('.meta.json')) continue;
+        // Résidu d'un téléchargement interrompu : ni audio ni hash valide.
+        if (name.endsWith('.part')) {
+          try { await f.delete(); } catch (_) {}
+          continue;
+        }
         audioHashes.add(name.split('.').first);
         try { total += f.lengthSync(); } catch (_) {}
       }
@@ -193,9 +198,9 @@ class DownloadsProvider extends ChangeNotifier {
     }
   }
 
-  Future<void> downloadSong(Song song, BuildContext? context, {bool showSnackBar = true}) async {
-    if (!SwingApiService().canDownload) return;
-    if (isDownloaded(song.hash)) return;
+  Future<bool> downloadSong(Song song, BuildContext? context, {bool showSnackBar = true}) async {
+    if (!SwingApiService().canDownload) return false;
+    if (isDownloaded(song.hash)) return true;
     
     if (showSnackBar && context != null && context.mounted) {
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(
@@ -220,6 +225,7 @@ class DownloadsProvider extends ChangeNotifier {
           behavior: SnackBarBehavior.floating,
         ));
       }
+      return true;
     } else {
       if (showSnackBar && context != null && context.mounted) {
         ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
@@ -228,6 +234,7 @@ class DownloadsProvider extends ChangeNotifier {
           behavior: SnackBarBehavior.floating,
         ));
       }
+      return false;
     }
   }
 
@@ -263,10 +270,15 @@ class DownloadsProvider extends ChangeNotifier {
     }
 
     int count = 0;
+    int failed = 0;
     for (final song in toDownload) {
       if (!context.mounted) break;
-      await downloadSong(song, context, showSnackBar: false);
-      count++;
+      final ok = await downloadSong(song, context, showSnackBar: false);
+      if (ok) {
+        count++;
+      } else {
+        failed++;
+      }
     }
 
     _isDownloadingPlaylist = false;
@@ -274,15 +286,21 @@ class DownloadsProvider extends ChangeNotifier {
     notifyListeners();
 
     if (context.mounted) {
+      final total = count + failed;
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-        content: Text('$count titre(s) téléchargé(s) avec succès !'),
-        backgroundColor: const Color(0xFF282828),
+        content: Text(failed == 0
+            ? '$count titre(s) téléchargé(s) avec succès !'
+            : '$count/$total téléchargé(s) — $failed échec(s)'),
+        backgroundColor:
+            failed == 0 ? const Color(0xFF282828) : Colors.orange.shade800,
         behavior: SnackBarBehavior.floating,
       ));
     }
   }
 
   Future<void> deleteSong(String hash, String? filepath) async {
+    // Interrompt aussi un éventuel téléchargement en cours pour ce hash.
+    SwingApiService().cancelDownload(hash);
     await SwingApiService().deleteOfflineTrack(hash, filepath ?? '');
     _downloadedHashes.remove(hash);
     await loadOfflineData();

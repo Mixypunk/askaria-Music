@@ -1,6 +1,8 @@
+import 'dart:io';
 import 'dart:ui';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:permission_handler/permission_handler.dart';
 import 'package:provider/provider.dart';
 import 'providers/player_provider.dart';
 import 'providers/downloads_provider.dart';
@@ -158,7 +160,7 @@ class GlassCard extends StatelessWidget {
 // ── Point d'entrée ─────────────────────────────────────────────────────────────
 Future<void> main() async {
   FlutterError.onError = (FlutterErrorDetails details) {
-    debugPrint('Flutter error: \${details.exceptionAsString()}');
+    debugPrint('Flutter error: ${details.exceptionAsString()}');
   };
   WidgetsFlutterBinding.ensureInitialized();
 
@@ -182,11 +184,32 @@ class _SplashWrapper extends StatefulWidget {
 class _SplashWrapperState extends State<_SplashWrapper> {
   bool _ready = false;
   bool _logged = false;
+  final GlobalKey<NavigatorState> _navKey = GlobalKey<NavigatorState>();
+  bool _handlingExpiry = false;
 
   @override
   void initState() {
     super.initState();
+    SwingApiService.sessionExpired.addListener(_onSessionExpired);
     _init();
+  }
+
+  @override
+  void dispose() {
+    SwingApiService.sessionExpired.removeListener(_onSessionExpired);
+    super.dispose();
+  }
+
+  /// Le refresh token a été refusé : on purge la session et on revient au
+  /// login, en vidant la pile pour ne pas laisser l'UI authentifiée derrière.
+  Future<void> _onSessionExpired() async {
+    if (_handlingExpiry) return;
+    _handlingExpiry = true;
+    try {
+      await SwingApiService().logout();
+    } catch (_) {}
+    _navKey.currentState?.pushNamedAndRemoveUntil('/login', (_) => false);
+    _handlingExpiry = false;
   }
 
   Future<void> _init() async {
@@ -200,13 +223,22 @@ class _SplashWrapperState extends State<_SplashWrapper> {
         androidNotificationIcon: 'mipmap/ic_launcher',
       );
     } catch (e) {
-      debugPrint('JustAudioBackground init error: \$e');
+      debugPrint('JustAudioBackground init error: $e');
     }
     try {
       await ThemeNotifier.instance.load();
       await NetworkQualityService.instance.load();
       final api = SwingApiService();
       await api.loadSettings();
+      // Android 13+ : sans cette permission runtime, la notification média
+      // (contrôles en arrière-plan) n'apparaît jamais, même si elle est
+      // déclarée dans le manifest.
+      if (Platform.isAndroid) {
+        try {
+          final status = await Permission.notification.status;
+          if (status.isDenied) await Permission.notification.request();
+        } catch (_) {}
+      }
       // État réseau global (bandeau, pastilles, accueil hors ligne).
       ServerStatus.instance.configure(api.baseUrl);
       ServerStatus.instance.startAutoCheck();
@@ -247,7 +279,7 @@ class _SplashWrapperState extends State<_SplashWrapper> {
         ChangeNotifierProvider(create: (_) => ConnectControllerProvider()),
         ChangeNotifierProvider.value(value: ThemeNotifier.instance),
       ],
-      child: _App(_logged),
+      child: _App(_logged, navKey: _navKey),
     );
   }
 }
@@ -334,12 +366,14 @@ class _SplashScreenState extends State<_SplashScreen>
 // ── App principale ─────────────────────────────────────────────────────────────
 class _App extends StatelessWidget {
   final bool logged;
-  const _App(this.logged);
+  final GlobalKey<NavigatorState> navKey;
+  const _App(this.logged, {required this.navKey});
   @override
   Widget build(BuildContext ctx) => Consumer<ThemeNotifier>(
     builder: (ctx, theme, _) => MaterialApp(
     title: 'Askaria',
     debugShowCheckedModeBanner: false,
+    navigatorKey: navKey,
     themeMode: theme.mode,
     // La palette `Sp` bascule instantanément : on désactive le fondu
     // d'`AnimatedTheme` pour éviter un clignotement des couleurs Material.

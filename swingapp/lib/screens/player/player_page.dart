@@ -151,9 +151,11 @@ class _PlayerPage extends StatelessWidget {
     );
   }
 
-  void _showShareSheet(BuildContext ctx, song, Color accent) {
+  Future<void> _showShareSheet(BuildContext ctx, song, Color accent) async {
     final api   = SwingApiService();
-    final url   = api.getStreamUrl(song.hash, filepath: song.filepath);
+    // Token de stream frais : un lien construit au démarrage expirerait vite.
+    final url   = await api.buildStreamUrl(song.hash, filepath: song.filepath);
+    if (!ctx.mounted) return;
     showModalBottomSheet(
       context: ctx,
       backgroundColor: const Color(0xFF282828),
@@ -194,7 +196,7 @@ class _PlayerPage extends StatelessWidget {
             _ShareBtn(Icons.share_rounded, 'Partager', () {
               Navigator.pop(ctx);
               Share.share(
-                '\${song.title} — \${song.artist}\n\$url',
+                '${song.title} — ${song.artist}\n$url',
                 subject: song.title,
               );
             }),

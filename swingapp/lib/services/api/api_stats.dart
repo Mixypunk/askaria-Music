@@ -26,7 +26,7 @@ extension ApiStats on SwingApiService {
               if (r.statusCode == 200) {
                 final fresh = json.decode(r.body);
                 if (fresh is Map<String, dynamic>) {
-                  ApiCacheService.instance.saveResponse(uri.toString(), r.body);
+                  await ApiCacheService.instance.saveResponse(uri.toString(), r.body);
                   return fresh;
                 }
               }
@@ -55,7 +55,7 @@ extension ApiStats on SwingApiService {
               if (r.statusCode == 200) {
                 final fresh = json.decode(r.body);
                 if (fresh is Map<String, dynamic>) {
-                  ApiCacheService.instance.saveResponse(uri.toString(), r.body);
+                  await ApiCacheService.instance.saveResponse(uri.toString(), r.body);
                   return fresh;
                 }
               }
@@ -72,7 +72,11 @@ extension ApiStats on SwingApiService {
     try {
       final uri = Uri.parse('$_baseUrl/stats/history')
           .replace(queryParameters: {'limit': '$limit'});
-      final r = await _authedGet(uri, useCache: true);
+      final r = await _authedGet(
+        uri,
+        useCache: true,
+        cacheMaxAge: const Duration(minutes: 2),
+      );
       if (r.statusCode == 200) return json.decode(r.body) as Map<String, dynamic>;
     } catch (e) { LoggerService.warning('Silent error caught in api_stats.dart', e); }
     return {};

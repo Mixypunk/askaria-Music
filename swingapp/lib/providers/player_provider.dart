@@ -38,6 +38,11 @@ class PlayerProvider extends ChangeNotifier {
 
   List<Song> _queue = [];
   int _currentIndex = -1;
+  // Incrémenté à chaque mutation de la file : permet aux vues de se
+  // reconstruire sans écouter la position (4 notifications/s).
+  int _queueVersion = 0;
+  // Jeton de génération pour les reconstructions liées à la qualité réseau.
+  int _qualityGeneration = 0;
   bool _isPlaying = false;
   bool _isLoading = false;
   Duration _position = Duration.zero;
@@ -46,6 +51,9 @@ class PlayerProvider extends ChangeNotifier {
   bool _shuffle = false;
   String? _error;
   bool _disposed = false;
+  // Passe à true dès qu'une lecture est demandée par l'utilisateur : empêche
+  // `_restoreQueue` (asynchrone, lancé au démarrage) d'écraser sa file.
+  bool _userStartedPlayback = false;
   final List<StreamSubscription> _subs = [];
 
   // Throttle positionStream — équilibre fluidité UI (4x/sec) et conso CPU
@@ -72,6 +80,7 @@ class PlayerProvider extends ChangeNotifier {
 
   // Getters
   List<Song> get queue => _queue;
+  int get queueVersion => _queueVersion;
   int get currentIndex => _currentIndex;
   Song? get currentSong =>
       _currentIndex >= 0 && _currentIndex < _queue.length
@@ -96,7 +105,8 @@ class PlayerProvider extends ChangeNotifier {
         ? extRaw
         : 'mp3';
     try {
-      return File('$dir/${song.hash}.$ext').existsSync();
+      final safeHash = song.hash.replaceAll(RegExp(r'[^a-zA-Z0-9_-]'), '');
+      return File('$dir/$safeHash.$ext').existsSync();
     } catch (_) {
       return false;
     }
@@ -181,6 +191,7 @@ class PlayerProvider extends ChangeNotifier {
   }
 
   Future<void> _reloadPlaylistForQuality(Song song) async {
+    final generation = ++_qualityGeneration;
     final playing = _isPlaying;
     final position = _player.position;
     final index = _player.currentIndex ?? _currentIndex;
@@ -191,7 +202,8 @@ class PlayerProvider extends ChangeNotifier {
       final queueUnchanged = _queue.length == queue.length &&
           Iterable<int>.generate(queue.length)
               .every((i) => _queue[i].hash == queue[i].hash);
-      if (!mounted || !queueUnchanged || currentSong?.hash != song.hash) return;
+      if (!mounted || generation != _qualityGeneration ||
+          !queueUnchanged || currentSong?.hash != song.hash) return;
       _playlist = ConcatenatingAudioSource(children: sources);
       await _player.setAudioSource(
         _playlist,
@@ -213,6 +225,9 @@ class PlayerProvider extends ChangeNotifier {
     _periodicTimer?.cancel();
     _crossfadeTimer?.cancel();
     _persistDebounce?.cancel();
+    // Flush immédiat de la file : le debounce de 1 s était simplement annulé,
+    // ce qui perdait la dernière position à la fermeture.
+    unawaited(_persistQueueNow());
     _player.dispose();
     super.dispose();
   }

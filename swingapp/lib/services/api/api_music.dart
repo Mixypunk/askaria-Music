@@ -22,6 +22,29 @@ extension ApiMusic on SwingApiService {
     return compute(_decodeSongs, response.body);
   }
 
+  /// Récupère **toute** la bibliothèque en enchaînant les pages.
+  ///
+  /// Les endpoints plafonnent à `limit` (souvent 500) : sans pagination, une
+  /// bibliothèque plus grande était silencieusement tronquée. La boucle
+  /// s'arrête dès qu'une page est incomplète, qu'un hash est déjà connu
+  /// (serveur ignorant `start`) ou après `maxPages` (garde-fou).
+  Future<List<Song>> getAllSongs({int pageSize = 500, int maxPages = 40}) async {
+    final all = <Song>[];
+    final seen = <String>{};
+    for (var page = 0; page < maxPages; page++) {
+      final batch = await getSongs(start: all.length, limit: pageSize);
+      var added = 0;
+      for (final s in batch) {
+        if (seen.add(s.hash)) {
+          all.add(s);
+          added++;
+        }
+      }
+      if (batch.length < pageSize || added == 0) break;
+    }
+    return all;
+  }
+
   // ── SEARCH ─────────────────────────────────────────────────────────────
   Future<List<Song>> searchSongs(String query) async {
     try {
@@ -75,12 +98,31 @@ extension ApiMusic on SwingApiService {
         if (response.statusCode == 200) {
           albums = await compute(_decodeAlbums, response.body);
           if (albums.isNotEmpty) {
-            ApiCacheService.instance.saveResponse(uri.toString(), response.body);
+            await ApiCacheService.instance.saveResponse(uri.toString(), response.body);
           }
         }
       } catch (_) {}
     }
     return albums;
+  }
+
+  /// Récupère tous les albums par pagination (même logique que [getAllSongs]).
+  Future<List<Album>> getAllAlbums({int pageSize = 200, int maxPages = 40, bool forceRefresh = false}) async {
+    final all = <Album>[];
+    final seen = <String>{};
+    for (var page = 0; page < maxPages; page++) {
+      final batch = await getAlbums(
+          start: all.length, limit: pageSize, forceRefresh: page == 0 && forceRefresh);
+      var added = 0;
+      for (final a in batch) {
+        if (seen.add(a.hash)) {
+          all.add(a);
+          added++;
+        }
+      }
+      if (batch.length < pageSize || added == 0) break;
+    }
+    return all;
   }
 
   // POST /album avec {albumhash: hash}
@@ -116,12 +158,31 @@ extension ApiMusic on SwingApiService {
         if (response.statusCode == 200) {
           artists = await compute(_decodeArtists, response.body);
           if (artists.isNotEmpty) {
-            ApiCacheService.instance.saveResponse(uri.toString(), response.body);
+            await ApiCacheService.instance.saveResponse(uri.toString(), response.body);
           }
         }
       } catch (_) {}
     }
     return artists;
+  }
+
+  /// Récupère tous les artistes par pagination (même logique que [getAllSongs]).
+  Future<List<Artist>> getAllArtists({int pageSize = 500, int maxPages = 40, bool forceRefresh = false}) async {
+    final all = <Artist>[];
+    final seen = <String>{};
+    for (var page = 0; page < maxPages; page++) {
+      final batch = await getArtists(
+          start: all.length, limit: pageSize, forceRefresh: page == 0 && forceRefresh);
+      var added = 0;
+      for (final a in batch) {
+        if (seen.add(a.hash)) {
+          all.add(a);
+          added++;
+        }
+      }
+      if (batch.length < pageSize || added == 0) break;
+    }
+    return all;
   }
 
   Future<List<Song>> getArtistTracks(String artistHash) async {

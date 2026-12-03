@@ -25,7 +25,7 @@ class _ArtistsScreenState extends State<ArtistsScreen> {
   Future<void> _load() async {
     setState(() { _loading = true; _error = null; });
     try {
-      _artists = await SwingApiService().getArtists(limit: 500);
+      _artists = await SwingApiService().getAllArtists();
     } catch (e) {
       if (mounted) {
         final dlSongs = context.read<DownloadsProvider>().downloadedSongs;

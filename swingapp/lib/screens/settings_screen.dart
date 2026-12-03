@@ -360,9 +360,13 @@ class _SettingsScreenState extends State<SettingsScreen> {
               style: TextStyle(color: Colors.redAccent,
                   fontWeight: FontWeight.bold))),
         ]));
-    if (confirm == true && mounted) {
+    if (confirm == true) {
       await SwingApiService().logout();
-      Navigator.of(context).pushReplacementNamed('/login');
+      if (!mounted) return;
+      // Vider toute la pile : sinon l'arbre authentifié (RootScreen) reste
+      // sous Login et le bouton Retour y ramène.
+      Navigator.of(context)
+          .pushNamedAndRemoveUntil('/login', (route) => false);
     }
   }
 

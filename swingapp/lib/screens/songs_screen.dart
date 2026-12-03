@@ -22,7 +22,7 @@ class _SongsScreenState extends State<SongsScreen> {
 
   Future<void> _load() async {
     setState(() { _loading = true; _error = null; });
-    try { _songs = await SwingApiService().getSongs(limit: 500); }
+    try { _songs = await SwingApiService().getAllSongs(); }
     catch (e) { _error = e.toString(); }
     if (mounted) setState(() => _loading = false);
   }
@@ -77,7 +77,9 @@ class _SongsScreenState extends State<SongsScreen> {
             child: Text('Annuler', style: TextStyle(color: Sp.white70))),
         TextButton(onPressed: () async {
           await SwingApiService().logout();
-          if (context.mounted) Navigator.of(context).pushReplacementNamed('/login');
+          if (!context.mounted) return;
+          Navigator.of(context)
+              .pushNamedAndRemoveUntil('/login', (route) => false);
         }, child: Text('Déconnexion', style: TextStyle(color: Colors.redAccent))),
       ],
     ),

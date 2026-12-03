@@ -7,9 +7,13 @@ extension ApiOffline on SwingApiService {
   Future<String?> downloadTrack(Song song, {
     void Function(int received, int total)? onProgress,
   }) async {
+    File? cleanup;
+    IOSink? sink;
+    final cleanHash = song.hash.replaceAll(RegExp(r'[^a-zA-Z0-9_-]'), '');
     try {
-      final cleanHash = song.hash.replaceAll(RegExp(r'[^a-zA-Z0-9_-]'), '');
       if (cleanHash.isEmpty) return null;
+      // Un nouveau téléchargement annule une demande d'annulation précédente.
+      _cancelledDownloads.remove(cleanHash);
 
       final dir = await getApplicationDocumentsDirectory();
       final offlineDir = Directory('${dir.path}/offline');
@@ -22,41 +26,75 @@ extension ApiOffline on SwingApiService {
       final file = File('${offlineDir.path}/$safe');
 
       if (await file.exists()) {
-        // Recréer les métadonnées si manquantes (migration)
-        await _saveOfflineMeta(song, file.path, ext: ext);
-        return file.path;
+        // Un fichier vide est le résidu d'un ancien téléchargement interrompu :
+        // on le supprime au lieu de le considérer comme téléchargé.
+        if (await file.length() > 0) {
+          await _saveOfflineMeta(song, file.path, ext: ext);
+          return file.path;
+        }
+        await file.delete();
       }
 
       final uri = Uri.parse(getDownloadUrl(cleanHash));
       final req  = http.Request('GET', uri);
       req.headers['Authorization'] = 'Bearer $_accessToken';
 
-      try {
-        final streamed = await _client.send(req);
+      final streamed = await _client.send(req);
+      if (streamed.statusCode != 200) return null;
 
-        if (streamed.statusCode != 200) { return null; }
+      final total  = streamed.contentLength ?? -1;
+      int received = 0;
 
-        final total  = streamed.contentLength ?? -1;
-        int received = 0;
-        final sink   = file.openWrite();
-        await for (final chunk in streamed.stream) {
-          sink.add(chunk);
-          received += chunk.length;
-          onProgress?.call(received, total);
-        }
-        await sink.close();
-        
-        // Sauvegarder les métadonnées pour affichage dans Downloads screen
-        await _saveOfflineMeta(song, file.path, ext: ext);
+      // Écriture dans un fichier `.part` : un flux coupé ne laisse jamais un
+      // fichier final tronqué qui serait ensuite considéré comme téléchargé.
+      final partFile = File('${offlineDir.path}/$safe.part');
+      cleanup = partFile;
+      if (await partFile.exists()) await partFile.delete();
+      sink = partFile.openWrite();
 
-        return file.path;
-      } finally {
-        
+      await for (final chunk in streamed.stream) {
+        if (_cancelledDownloads.contains(cleanHash)) break;
+        sink.add(chunk);
+        received += chunk.length;
+        onProgress?.call(received, total);
       }
+      await sink.flush();
+      await sink.close();
+      sink = null;
+
+      // Vérification d'intégrité minimale : taille annoncée vs reçue.
+      if (received == 0 || (total > 0 && received != total)) {
+        await partFile.delete();
+        cleanup = null;
+        return null;
+      }
+
+      if (await file.exists()) await file.delete();
+      await partFile.rename(file.path);
+      cleanup = null;
+
+      // Sauvegarder les métadonnées pour affichage dans Downloads screen
+      await _saveOfflineMeta(song, file.path, ext: ext);
+
+      return file.path;
     } catch (e) {
       debugPrint('downloadTrack error: $e');
       return null;
+    } finally {
+      try { await sink?.close(); } catch (_) {}
+      try {
+        if (cleanup != null && await cleanup.exists()) await cleanup.delete();
+      } catch (_) {}
+      _cancelledDownloads.remove(cleanHash);
     }
+  }
+
+  /// Demande l'interruption d'un téléchargement en cours. Le fichier `.part`
+  /// est supprimé par le `finally` de [downloadTrack] (aucun fichier final
+  /// tronqué, aucun résidu).
+  void cancelDownload(String hash) {
+    final safe = _sanitizeHash(hash);
+    if (safe.isNotEmpty) _cancelledDownloads.add(safe);
   }
 
   String _sanitizeHash(String hash) => hash.replaceAll(RegExp(r'[^a-zA-Z0-9_-]'), '');

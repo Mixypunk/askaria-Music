@@ -38,6 +38,28 @@ class _DownloadsScreenState extends State<DownloadsScreen> {
 
   // ── Actions ────────────────────────────────────────────────────────────────
   Future<void> _deleteSong(BuildContext ctx, Song song) async {
+    // Suppression destructive : confirmer avant de perdre le fichier.
+    final confirm = await showDialog<bool>(
+      context: ctx,
+      builder: (dialogCtx) => AlertDialog(
+        backgroundColor: Sp.card,
+        title: Text('Supprimer le téléchargement ?',
+            style: TextStyle(color: Sp.white)),
+        content: Text('« ${song.title} » sera retiré du stockage hors ligne.',
+            style: TextStyle(color: Sp.white70)),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(dialogCtx, false),
+              child: Text('Annuler', style: TextStyle(color: Sp.white70))),
+          TextButton(
+              onPressed: () => Navigator.pop(dialogCtx, true),
+              child: Text('Supprimer',
+                  style: TextStyle(color: Colors.redAccent))),
+        ],
+      ),
+    );
+    if (confirm != true) return;
+    if (!mounted) return;
     await ctx.read<DownloadsProvider>().deleteSong(song.hash, song.filepath);
   }
 

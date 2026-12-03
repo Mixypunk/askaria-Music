@@ -19,6 +19,17 @@ class ResilientHttpClient extends http.BaseClient {
 
   @override
   Future<http.StreamedResponse> send(http.BaseRequest request) async {
+    final method = request.method.toUpperCase();
+    final idempotent =
+        method == 'GET' || method == 'HEAD' || method == 'OPTIONS';
+
+    // Ne jamais rejouer une requête non idempotente : un POST qui a réussi
+    // côté serveur mais dont la réponse a expiré créerait un doublon
+    // (playlist, favori togglé deux fois, etc.).
+    if (!idempotent) {
+      return _inner.send(_copyRequest(request)).timeout(timeout);
+    }
+
     int attempts = 0;
 
     while (true) {

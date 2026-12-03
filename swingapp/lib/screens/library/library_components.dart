@@ -5,20 +5,30 @@ class _EmptyView extends StatelessWidget {
   final String label;
   _EmptyView({required this.icon, required this.label});
   @override
-  Widget build(BuildContext ctx) => Center(child: Column(
-    mainAxisAlignment: MainAxisAlignment.center,
-    children: [
-      Container(
-        width: 72, height: 72,
-        decoration: BoxDecoration(
-          color: Sp.card, borderRadius: BorderRadius.circular(18)),
-        child: Icon(icon, color: Sp.white40, size: 36),
+  Widget build(BuildContext ctx) => LayoutBuilder(
+    builder: (ctx, constraints) => SingleChildScrollView(
+      // Rendre l'état vide défilable permet au RefreshIndicator parent de
+      // fonctionner même quand la liste est vide.
+      physics: const AlwaysScrollableScrollPhysics(),
+      child: ConstrainedBox(
+        constraints: BoxConstraints(minHeight: constraints.maxHeight),
+        child: Column(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            Container(
+              width: 72, height: 72,
+              decoration: BoxDecoration(
+                color: Sp.card, borderRadius: BorderRadius.circular(18)),
+              child: Icon(icon, color: Sp.white40, size: 36),
+            ),
+            SizedBox(height: 16),
+            Text(label, style: TextStyle(
+                color: Sp.white70, fontSize: 16)),
+          ],
+        ),
       ),
-      SizedBox(height: 16),
-      Text(label, style: TextStyle(
-          color: Sp.white70, fontSize: 16)),
-    ],
-  ));
+    ),
+  );
 }
 
 class _ErrorView extends StatelessWidget {

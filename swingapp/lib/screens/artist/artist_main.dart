@@ -83,7 +83,7 @@ class _ArtistScreenState extends State<ArtistScreen> {
   }
 
   @override
-  void dispose() { _scroll.dispose(); super.dispose(); }
+  void dispose() { _headerOpacity.dispose(); _scroll.dispose(); super.dispose(); }
 
   @override
   Widget build(BuildContext context) {
@@ -224,7 +224,7 @@ class _ArtistScreenState extends State<ArtistScreen> {
   void _play({required bool shuffle}) {
     if (_tracks.isEmpty) return;
     final p = context.read<PlayerProvider>();
-    if (shuffle) p.toggleShuffle();
+    if (shuffle != p.shuffle) p.toggleShuffle();
     p.playSong(_tracks.first, queue: _tracks, index: 0);
     Navigator.pop(context);
   }

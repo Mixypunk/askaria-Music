@@ -9,7 +9,8 @@ extension PlayerQueueExt on PlayerProvider {
       if (offlineDir != null) {
         final extRaw = (song.filepath ?? '').split('.').last.toLowerCase();
         final ext = (extRaw.isNotEmpty && extRaw.length <= 4 && extRaw != song.filepath) ? extRaw : 'mp3';
-        final possibleLocalPath = '$offlineDir/${song.hash}.$ext';
+        final safeHash = song.hash.replaceAll(RegExp(r'[^a-zA-Z0-9_-]'), '');
+        final possibleLocalPath = '$offlineDir/$safeHash.$ext';
         if (File(possibleLocalPath).existsSync()) {
           localPath = possibleLocalPath;
         }
@@ -52,7 +53,8 @@ extension PlayerQueueExt on PlayerProvider {
       if (offlineDir != null) {
         final extRaw = (song.filepath ?? '').split('.').last.toLowerCase();
         final ext = (extRaw.isNotEmpty && extRaw.length <= 4 && extRaw != song.filepath) ? extRaw : 'mp3';
-        final possibleLocalPath = '$offlineDir/${song.hash}.$ext';
+        final safeHash = song.hash.replaceAll(RegExp(r'[^a-zA-Z0-9_-]'), '');
+        final possibleLocalPath = '$offlineDir/$safeHash.$ext';
         if (File(possibleLocalPath).existsSync()) {
           localPath = possibleLocalPath;
         }
@@ -90,7 +92,10 @@ extension PlayerQueueExt on PlayerProvider {
 
   // Reconstruit toute la ConcatenatingAudioSource depuis _queue
   // Utilise _buildSourceAsync pour garantir un stream token valide
-  Future<void> _rebuildPlaylist({int startIndex = 0}) async {
+  Future<void> _rebuildPlaylist({
+    int startIndex = 0,
+    Duration? position,
+  }) async {
     try {
       final sources = await Future.wait(_queue.map(_buildSourceAsync));
       _playlist = ConcatenatingAudioSource(children: sources);
@@ -98,7 +103,7 @@ extension PlayerQueueExt on PlayerProvider {
       await _player.setAudioSource(
         _playlist,
         initialIndex: startIndex,
-        initialPosition: Duration.zero,
+        initialPosition: position ?? Duration.zero,
       );
     } catch (e) {
       debugPrint('_rebuildPlaylist error: $e');
@@ -110,6 +115,12 @@ extension PlayerQueueExt on PlayerProvider {
   // ── Play ───────────────────────────────────────────────────────────────
   Future<void> playSong(Song song, {List<Song>? queue, int? index}) async {
     _error = null;
+    // Toute lecture demandée explicitement par l'utilisateur doit empêcher
+    // `_restoreQueue` (lancé dans le constructeur) de l'écraser en terminant
+    // plus tard.
+    _userStartedPlayback = true;
+    _cancelCrossfade();
+    _queueVersion++;
 
     if (queue != null) {
       _queue = List.from(queue);
@@ -119,61 +130,81 @@ extension PlayerQueueExt on PlayerProvider {
     } else if (!_queue.contains(song)) {
       _queue.add(song);
       _currentIndex = _queue.length - 1;
-      await _playlist.add(_buildSource(song));
-      await _player.seek(Duration.zero, index: _currentIndex);
+      if (_player.audioSource == null) {
+        // Aucune source attachée (premier lancement, file non restaurée) :
+        // `_playlist.add` + `seek` ne fonctionnerait pas.
+        await _rebuildPlaylist(startIndex: _currentIndex);
+      } else {
+        await _playlist.add(_buildSource(song));
+        await _player.seek(Duration.zero, index: _currentIndex);
+      }
     } else {
       _currentIndex = _queue.indexOf(song);
       await _player.seek(Duration.zero, index: _currentIndex);
     }
 
     _addToHistory(song);
-    await _player.play();
+    // IMPORTANT : ne PAS `await` play(). Avec just_audio, le Future ne se
+    // complète qu'à la pause ou en fin de lecture : l'attendre bloquait
+    // paroles, couleurs, persistance et hot-swap Deezer pendant toute la piste.
     _fetchLyrics();
     _fetchColors();
     _persistQueue();
     notify();
+    unawaited(_player.play().catchError(_onPlayError));
 
     // Deezer background downloading and hot-swapping
     if (song.hash.startsWith('dz_')) {
       final deezerId = song.hash.replaceFirst('dz_', '');
+      final startIndex = _currentIndex;
       _api.downloadDeezerTrack(deezerId).then((newHash) async {
-        if (newHash != null && currentSong?.hash == song.hash && _disposed == false) {
-          final currentPos = _player.position;
-          final updatedSong = Song(
-            hash: newHash,
-            title: song.title,
-            artist: song.artist,
-            album: song.album,
-            albumHash: song.albumHash,
-            artistHash: song.artistHash,
-            duration: song.duration,
-            image: song.image,
-          );
-          _queue[_currentIndex] = updatedSong;
-          await _playlist.insert(_currentIndex + 1, _buildSource(updatedSong));
-          await _player.seek(currentPos, index: _currentIndex + 1);
-          await _playlist.removeAt(_currentIndex);
-          notify();
-        }
+        if (newHash == null || _disposed) return;
+        // La piste a pu changer pendant le téléchargement : ne pas toucher à
+        // la file si ce n'est plus le même titre au même index.
+        if (currentSong?.hash != song.hash || _currentIndex != startIndex) return;
+        final currentPos = _player.position;
+        final updatedSong = Song(
+          hash: newHash,
+          title: song.title,
+          artist: song.artist,
+          album: song.album,
+          albumHash: song.albumHash,
+          artistHash: song.artistHash,
+          duration: song.duration,
+          image: song.image,
+        );
+        _queue[startIndex] = updatedSong;
+        await _playlist.insert(startIndex + 1, _buildSource(updatedSong));
+        await _player.seek(currentPos, index: startIndex + 1);
+        await _playlist.removeAt(startIndex);
+        notify();
       });
     }
   }
 
   // ── Controls ───────────────────────────────────────────────────────────
   Future<void> playPause() async {
+    _cancelCrossfade();
     if (_isPlaying) {
       await _player.pause();
     } else {
+      // Après la fin de la file, just_audio reste sur `completed` : sans
+      // repositionnement, `play()` ne redémarre rien.
+      if (_player.processingState == ProcessingState.completed) {
+        await _player.seek(Duration.zero, index: _currentIndex);
+      }
       await _player.play();
     }
   }
 
-  Future<void> next() async {
+  Future<void> next({bool restoreVolume = true}) async {
     if (_queue.isEmpty) return;
     _crossfadeTimer?.cancel();
     _crossfading = false;
     // Restaurer le volume avant de passer au titre suivant
-    if (_player.volume < _volume) await _player.setVolume(_volume);
+    if (restoreVolume && _player.volume < _volume) {
+      await _player.setVolume(_volume);
+    }
     if (_shuffle) {
       final idx = _random.nextInt(_queue.length);
       await _player.seek(Duration.zero, index: idx);
@@ -199,13 +230,14 @@ extension PlayerQueueExt on PlayerProvider {
       await _player.seek(Duration.zero, index: idx);
     } else if (_player.hasPrevious) {
       await _player.seekToPrevious();
-    } else {
+    } else if (_repeatMode == RepeatMode.all) {
       await _player.seek(Duration.zero, index: _queue.length - 1);
     }
     await _player.play();
   }
 
   Future<void> seek(Duration position) async {
+    _cancelCrossfade();
     _position = position;
     _lastPositionNotify = DateTime.now();
     notify();
@@ -220,6 +252,7 @@ extension PlayerQueueExt on PlayerProvider {
   }
 
   void toggleRepeat() {
+    _cancelCrossfade();
     _repeatMode =
         RepeatMode.values[(_repeatMode.index + 1) % RepeatMode.values.length];
     switch (_repeatMode) {
@@ -243,40 +276,86 @@ extension PlayerQueueExt on PlayerProvider {
   }
 
   // ── Queue management ───────────────────────────────────────────────────
-  void addToQueue(Song song) {
-    if (!_queue.contains(song)) {
-      _queue.add(song);
-      _playlist.add(_buildSource(song));
-      notify();
+  Future<void> addToQueue(Song song) async {
+    if (_queue.contains(song)) return;
+    final wasEmpty = _queue.isEmpty;
+    _queue.add(song);
+    if (wasEmpty) {
+      // Aucun titre courant : attacher la file pour rendre le titre jouable.
+      _currentIndex = 0;
+      await _rebuildPlaylist(startIndex: 0);
+    } else if (_player.audioSource != null) {
+      await _playlist.add(_buildSource(song));
     }
-  }
-
-  void addNextInQueue(Song song) {
-    _queue.remove(song);
-    final insertAt = (_currentIndex + 1).clamp(0, _queue.length);
-    _queue.insert(insertAt, song);
-    _playlist.insert(insertAt, _buildSource(song));
-    if (insertAt <= _currentIndex) _currentIndex++;
+    _queueVersion++;
+    _persistQueue();
     notify();
   }
 
-  void removeFromQueue(int index) {
+  Future<void> addNextInQueue(Song song) async {
+    final oldIndex = _queue.indexOf(song);
+    // « Lire ensuite » sur le titre en cours n'a pas de sens : on l'ignore
+    // pour préserver l'invariant _queue.length == _playlist.length.
+    if (oldIndex == _currentIndex) return;
+
+    if (oldIndex >= 0) {
+      _queue.removeAt(oldIndex);
+      if (_player.audioSource != null) {
+        // Retirer aussi l'ancienne source : sinon la playlist garde un doublon
+        // et les index divergent (mauvais titre affiché, RangeError ailleurs).
+        await _playlist.removeAt(oldIndex);
+      }
+      if (oldIndex < _currentIndex) _currentIndex--;
+    }
+
+    final insertAt = (_currentIndex + 1).clamp(0, _queue.length);
+    _queue.insert(insertAt, song);
+    if (_player.audioSource != null) {
+      await _playlist.insert(insertAt, _buildSource(song));
+    }
+    if (insertAt <= _currentIndex) _currentIndex++;
+    _queueVersion++;
+    _persistQueue();
+    notify();
+  }
+
+  Future<void> removeFromQueue(int index) async {
+    if (index < 0 || index >= _queue.length) return;
     if (index == _currentIndex) return;
     if (index < _currentIndex) _currentIndex--;
     _queue.removeAt(index);
-    _playlist.removeRange(index, index + 1);
+    if (_player.audioSource != null) {
+      await _playlist.removeRange(index, index + 1);
+    }
+    _queueVersion++;
+    _persistQueue();
     notify();
   }
 
-  void reorderQueue(int oldIndex, int newIndex) {
+  Future<void> reorderQueue(int oldIndex, int newIndex) async {
+    if (oldIndex < 0 || oldIndex >= _queue.length) return;
     if (oldIndex < newIndex) newIndex--;
+    newIndex = newIndex.clamp(0, _queue.length - 1);
+    if (oldIndex == newIndex) return;
+
+    final wasPlaying = _isPlaying;
+    final position = _player.position;
     final song = _queue.removeAt(oldIndex);
     _queue.insert(newIndex, song);
-    if (oldIndex == _currentIndex) _currentIndex = newIndex;
-    else if (oldIndex < _currentIndex && newIndex >= _currentIndex) _currentIndex--;
-    else if (oldIndex > _currentIndex && newIndex <= _currentIndex) _currentIndex++;
-    // Reconstruire la playlist pour la réorganisation
-    _rebuildPlaylist(startIndex: _currentIndex);
+    if (oldIndex == _currentIndex) {
+      _currentIndex = newIndex;
+    } else if (oldIndex < _currentIndex && newIndex >= _currentIndex) {
+      _currentIndex--;
+    } else if (oldIndex > _currentIndex && newIndex <= _currentIndex) {
+      _currentIndex++;
+    }
+
+    // Reconstruire la playlist en conservant la position de lecture : sans
+    // cela, réordonner coupait la musique et repartait de zéro.
+    await _rebuildPlaylist(startIndex: _currentIndex, position: position);
+    if (wasPlaying) unawaited(_player.play().catchError(_onPlayError));
+    _queueVersion++;
+    _persistQueue();
     notify();
   }
 

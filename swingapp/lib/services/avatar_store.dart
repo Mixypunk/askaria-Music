@@ -89,6 +89,24 @@ class AvatarStore extends ChangeNotifier {
     }
   }
 
+  /// Purge complète (déconnexion / changement de compte) : aucune photo de
+  /// profil du compte précédent ne doit rester visible sur un appareil partagé.
+  Future<void> clearAll() async {
+    _memory.clear();
+    _inFlight.clear();
+    notifyListeners();
+    try {
+      final dir = await _ensureDir();
+      if (dir != null && await dir.exists()) {
+        await for (final entity in dir.list()) {
+          if (entity is File) await entity.delete();
+        }
+      }
+    } catch (e) {
+      LoggerService.warning('AvatarStore: purge impossible', e);
+    }
+  }
+
   // ── Réseau ────────────────────────────────────────────────────────────────
   /// Télécharge l'avatar puis le met en cache.
   ///

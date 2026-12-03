@@ -3,16 +3,11 @@ part of '../library_tab.dart';
 class _FavouritesList extends StatelessWidget {
   _FavouritesList();
   @override
-  Widget build(BuildContext ctx) {
-    return Consumer<PlayerProvider>(builder: (ctx, player, _) {
-      return _FavouritesContent(player: player);
-    });
-  }
+  Widget build(BuildContext ctx) => _FavouritesContent();
 }
 
 class _FavouritesContent extends StatefulWidget {
-  final PlayerProvider player;
-  _FavouritesContent({required this.player});
+  _FavouritesContent();
   @override
   State<_FavouritesContent> createState() => _FavouritesContentState();
 }

@@ -44,8 +44,12 @@ extension PlayerMetadata on PlayerProvider {
 
       if (bytes != null && mounted) {
         if (currentSong?.hash != song.hash) return;
-        _dynamicColors = await ColorService.fromBytes(cacheKey, bytes);
-        if (mounted) notify();
+        final colors = await ColorService.fromBytes(cacheKey, bytes);
+        // Revérifier APRÈS l'await : une réponse lente de l'ancienne piste ne
+        // doit pas écraser les couleurs de la nouvelle.
+        if (!mounted || currentSong?.hash != song.hash) return;
+        _dynamicColors = colors;
+        notify();
       }
     } catch (e) { LoggerService.warning('Silent error caught in player_provider.dart', e); }
   }
@@ -84,6 +88,8 @@ extension PlayerMetadata on PlayerProvider {
       }
     }
 
+    // Un ancien appel ne doit pas couper le spinner du nouveau titre.
+    if (currentSong?.hash != songHash) return;
     _lyricsLoading = false;
     if (mounted) notify();
   }

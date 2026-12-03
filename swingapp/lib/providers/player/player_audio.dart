@@ -12,12 +12,21 @@ extension PlayerAudio on PlayerProvider {
         _fetchColors();
         _updateWidget();
         _persistQueue();
-        notify();
+        if (mounted) notify();
       }
     }));
 
+    _subs.add(_player.playbackEventStream.listen(
+      (_) {},
+      onError: (Object e, StackTrace st) => _onPlayError(e, st),
+    ));
+
     _subs.add(_player.playerStateStream.listen((state) {
-      _isPlaying = state.playing;
+      // À la fin de la file, just_audio garde `playing == true` tout en
+      // émettant `completed` : sans ce garde-fou, le bouton restait sur
+      // « pause » et ne relançait rien.
+      _isPlaying = state.playing &&
+          state.processingState != ProcessingState.completed;
       _isLoading = state.processingState == ProcessingState.loading ||
           state.processingState == ProcessingState.buffering;
       if (state.processingState == ProcessingState.completed) {
@@ -58,6 +67,17 @@ extension PlayerAudio on PlayerProvider {
 
     // Configurer la répétition dans just_audio
     _player.setLoopMode(LoopMode.off);
+  }
+
+  // Erreur de lecture (401/404, réseau coupé, fichier corrompu…) : sans ce
+  // handler, just_audio avalait l'exception et l'UI restait bloquée sur un
+  // spinner ou un bouton muet.
+  void _onPlayError(Object e, StackTrace st) {
+    _isLoading = false;
+    _isPlaying = false;
+    _error = e.toString();
+    LoggerService.error('Playback error', e, st);
+    if (mounted) notify();
   }
 
   // ── Construction de la playlist ────────────────────────────────────────

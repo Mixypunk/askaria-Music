@@ -525,16 +525,19 @@ class _SongQuickMenuState extends State<_SongQuickMenu> {
                 color: Sp.white, fontSize: 14),
               maxLines: 1, overflow: TextOverflow.ellipsis),
             onTap: () async {
+              // Capture le messenger AVANT `pop` : après le dépilement, le
+              // contexte de la feuille n'est plus monté et le SnackBar ne
+              // s'affichait jamais.
+              final messenger = ScaffoldMessenger.of(context);
               Navigator.pop(context);
               final ok = await SwingApiService()
                   .addTracksToPlaylist(pl.id, [widget.song.hash]);
-              if (ctx.mounted) {
-                ScaffoldMessenger.of(ctx).showSnackBar(SnackBar(
-                  content: Text(ok
-                    ? 'Ajouté à « ${pl.name} »'
-                    : 'Erreur lors de l\'ajout'),
-                  behavior: SnackBarBehavior.floating));
-              }
+              if (!mounted) return;
+              messenger.showSnackBar(SnackBar(
+                content: Text(ok
+                  ? 'Ajouté à « ${pl.name} »'
+                  : 'Erreur lors de l\'ajout'),
+                behavior: SnackBarBehavior.floating));
             }))),
         ],
       ]),

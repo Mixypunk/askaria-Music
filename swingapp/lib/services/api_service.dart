@@ -15,6 +15,9 @@ import 'api_cache_service.dart';
 import 'server_status.dart';
 import 'widget_service.dart';
 import 'network_quality_service.dart';
+import 'avatar_store.dart';
+import 'color_service.dart';
+import '../widgets/artwork_widget.dart' show artCache;
 
 part 'api/api_music.dart';
 part 'api/api_playlists.dart';
@@ -101,6 +104,17 @@ class SwingApiService {
   DateTime? _streamTokenExpiry;
   bool _canDownload = false;
 
+  /// Incrémenté quand le serveur rejette définitivement la session (refresh
+  /// impossible). `main.dart` écoute et renvoie vers l'écran de connexion.
+  static final ValueNotifier<int> sessionExpired = ValueNotifier<int>(0);
+
+  Future<bool>? _refreshInFlight;
+  Future<String>? _streamTokenInFlight;
+  bool _sessionExpiryNotified = false;
+
+  /// Hashes dont le téléchargement hors ligne doit être interrompu.
+  final Set<String> _cancelledDownloads = {};
+
   /// Cache du chemin du répertoire hors-ligne (initialisé au démarrage)
   String? offlineDirPath;
 
@@ -116,7 +130,18 @@ class SwingApiService {
 
   /// Retourne un token court (15min) dédié au streaming audio.
   /// Évite d'exposer l'access token principal dans les URLs.
-  Future<String> _getStreamToken() async {
+  ///
+  /// Un seul appel réseau est effectué même si plusieurs titres demandent le
+  /// token en parallèle (sinon une file de 500 titres lançait 500 requêtes).
+  Future<String> _getStreamToken() {
+    final existing = _streamTokenInFlight;
+    if (existing != null) return existing;
+    final future = _fetchStreamToken();
+    _streamTokenInFlight = future;
+    return future.whenComplete(() { _streamTokenInFlight = null; });
+  }
+
+  Future<String> _fetchStreamToken() async {
     final now = DateTime.now();
     // Réutiliser si encore valide (marge de 2 minutes)
     if (_streamToken != null &&
@@ -133,8 +158,11 @@ class SwingApiService {
         if (_streamToken != null) return _streamToken!;
       }
     } catch (e) { LoggerService.warning('Silent error caught in api_service.dart', e); }
-    // Fallback : access token si stream-token indispo
-    return _accessToken ?? '';
+    // Pas de repli sur l'access token : il ne doit JAMAIS apparaître dans une
+    // URL (logs serveur, liens partagés, crash reports). Les requêtes de
+    // lecture restent authentifiées par l'en-tête Authorization.
+    LoggerService.warning('Stream token indisponible — URL générée sans token');
+    return '';
   }
 
   // ── SETTINGS ───────────────────────────────────────────────────────────
@@ -161,10 +189,20 @@ class SwingApiService {
     }
   }
 
-  Future<void> saveUrl(String url) async {
-    _baseUrl = url.endsWith('/') ? url.substring(0, url.length - 1) : url;
+  /// Valide et persiste l'URL du serveur. Retourne `false` si elle est
+  /// invalide (schéma/hôte), pour ne jamais enregistrer un QR piégé.
+  Future<bool> saveUrl(String url) async {
+    final normalized = url.trim().replaceAll(RegExp(r'/+$'), '');
+    final uri = Uri.tryParse(normalized);
+    if (uri == null ||
+        uri.host.isEmpty ||
+        (uri.scheme != 'http' && uri.scheme != 'https')) {
+      return false;
+    }
+    _baseUrl = normalized;
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString('server_url', _baseUrl);
+    return true;
   }
 
   Future<void> _storeTokens(String access, String? refresh) async {
@@ -196,6 +234,7 @@ class SwingApiService {
           }
           await _storeTokens(token.toString(), 
             (data['refreshtoken'] ?? data['refresh_token'])?.toString());
+          _sessionExpiryNotified = false;
           return true;
         }
       }
@@ -211,9 +250,15 @@ class SwingApiService {
 
   // QR Code: GET /auth/pair?code={code}
   Future<bool> pairWithCode(String serverUrl, String code) async {
-    await saveUrl(serverUrl);
+    final normalized = serverUrl.trim().replaceAll(RegExp(r'/+$'), '');
+    final parsed = Uri.tryParse(normalized);
+    if (parsed == null ||
+        parsed.host.isEmpty ||
+        (parsed.scheme != 'http' && parsed.scheme != 'https')) {
+      return false;
+    }
     try {
-      final uri = Uri.parse('$serverUrl/auth/pair').replace(
+      final uri = Uri.parse('$normalized/auth/pair').replace(
         queryParameters: {'code': code},
       );
       final response = await _client.get(uri).timeout(const Duration(seconds: 10));
@@ -226,6 +271,9 @@ class SwingApiService {
           }
           await _storeTokens(token.toString(),
             (data['refreshtoken'] ?? data['refresh_token'])?.toString());
+          // Persister l'URL seulement après un appairage réussi : un QR
+          // invalide ne doit pas bloquer l'app sur un mauvais serveur.
+          await saveUrl(normalized);
           return true;
         }
       }
@@ -284,6 +332,7 @@ class SwingApiService {
     _streamToken = null;
     _streamTokenExpiry = null;
     _canDownload = false;
+    _sessionExpiryNotified = false;
 
     // 3. Purger le stockage sécurisé
     try {
@@ -292,21 +341,45 @@ class SwingApiService {
       LoggerService.warning('Erreur lors du nettoyage de SecureStorage', e);
     }
 
-    // 4. Nettoyer SharedPreferences
+    // 4. Nettoyer SharedPreferences + profil chiffré
     final prefs = await SharedPreferences.getInstance();
     await prefs.remove('access_token');
     await prefs.remove('refresh_token');
     await prefs.remove('cached_profile');
+    await prefs.remove('cached_profile_at');
+    try {
+      await _secure.delete(key: 'cached_profile');
+      await _secure.delete(key: 'cached_profile_at');
+    } catch (_) {}
 
     // 5. Purger le cache des requêtes JSON
     await ApiCacheService.instance.clearCache();
+
+    // 5 bis. Purger les caches visuels : avatars, couleurs, pochettes.
+    // Sinon les données du compte précédent restent visibles sur un appareil
+    // partagé (et ColorService fuit de la mémoire).
+    try {
+      await AvatarStore.instance.clearAll();
+    } catch (_) {}
+    ColorService.clearCache();
+    artCache.clear();
 
     // 6. Réinitialiser le widget Android natif
     await WidgetService.instance.clear();
   }
 
   // ── Refresh token automatique ────────────────────────────────────────
-  Future<bool> _refreshAccessToken() async {
+  /// Un seul refresh à la fois : plusieurs requêtes qui reçoivent 401 en
+  /// parallèle ne doivent pas déclencher plusieurs rotations de token.
+  Future<bool> _refreshAccessToken() {
+    final existing = _refreshInFlight;
+    if (existing != null) return existing;
+    final future = _doRefreshAccessToken();
+    _refreshInFlight = future;
+    return future.whenComplete(() { _refreshInFlight = null; });
+  }
+
+  Future<bool> _doRefreshAccessToken() async {
     if (_refreshToken == null) return false;
     try {
       final r = await _client.post(
@@ -318,12 +391,28 @@ class SwingApiService {
         final data = json.decode(r.body);
         final token = data['accesstoken'] ?? data['access_token'] ?? data['token'];
         if (token != null) {
-          await _storeTokens(token.toString(), _refreshToken);
+          // Le serveur peut renvoyer un nouveau refresh token (rotation) :
+          // réutiliser l'ancien casserait la session à terme.
+          final newRefresh =
+              (data['refreshtoken'] ?? data['refresh_token'])?.toString();
+          await _storeTokens(token.toString(), newRefresh ?? _refreshToken);
           return true;
         }
       }
     } catch (e) { LoggerService.warning('Silent error caught in api_service.dart', e); }
     return false;
+  }
+
+  /// La session est définitivement invalide (refresh impossible) : purge les
+  /// tokens et prévient l'UI pour revenir au login.
+  void _notifySessionExpired() {
+    if (_sessionExpiryNotified || _accessToken == null) return;
+    _sessionExpiryNotified = true;
+    _accessToken = null;
+    _refreshToken = null;
+    _streamToken = null;
+    _streamTokenExpiry = null;
+    sessionExpired.value++;
   }
 
   // Requête GET avec retry automatique si 401 et Cache-First optionnel
@@ -341,8 +430,16 @@ class SwingApiService {
       if (cachedBody != null) {
         // Stale-While-Revalidate : on lance la requête réseau en fond pour MAJ le cache
         _fetchAndCacheInBackground(uri, urlStr);
-        // On retourne immédiatement le cache à l'UI
-        return http.Response(cachedBody, 200);
+        // On retourne immédiatement le cache à l'UI.
+        // `http.Response(String,…)` sans header encode en latin-1 par défaut,
+        // ce qui lève une ArgumentError dès qu'un titre contient un caractère
+        // > U+00FF (cyrillique, CJK, emoji…). On encode donc explicitement en
+        // UTF-8 en déclarant le Content-Type JSON.
+        return http.Response.bytes(
+          utf8.encode(cachedBody),
+          200,
+          headers: const {'content-type': 'application/json; charset=utf-8'},
+        );
       }
     }
 
@@ -378,10 +475,11 @@ class SwingApiService {
       if (refreshed) {
         r = await _client.get(uri, headers: _headers).timeout(const Duration(seconds: 10));
       }
+      if (r.statusCode == 401) _notifySessionExpired();
     }
     // Sauvegarder dans le cache si succès et demandé
     if (r.statusCode == 200 && saveToCache) {
-      ApiCacheService.instance.saveResponse(urlStr, r.body);
+      await ApiCacheService.instance.saveResponse(urlStr, r.body);
     }
     return r;
   }
@@ -396,6 +494,7 @@ class SwingApiService {
         r = await _client.post(uri, headers: _headers, body: body)
             .timeout(const Duration(seconds: 10));
       }
+      if (r.statusCode == 401) _notifySessionExpired();
     }
     return r;
   }

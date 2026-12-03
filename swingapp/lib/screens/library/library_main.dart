@@ -78,8 +78,13 @@ class LibraryTabState extends State<LibraryTab>
                   fontWeight: FontWeight.bold))),
         ],
       ));
-    if (confirmed != true || nameCtrl.text.trim().isEmpty) return;
-    final pl = await SwingApiService().createPlaylist(nameCtrl.text.trim());
+    if (confirmed != true || nameCtrl.text.trim().isEmpty) {
+      nameCtrl.dispose();
+      return;
+    }
+    final name = nameCtrl.text.trim();
+    nameCtrl.dispose();
+    final pl = await SwingApiService().createPlaylist(name);
     if (pl != null && mounted) {
       context.read<PlayerProvider>().invalidatePlaylistsCache();
       setState(() => _playlists.insert(0, pl));
@@ -158,7 +163,7 @@ class LibraryTabState extends State<LibraryTab>
   Future<bool> _loadAlbums({bool refresh = false}) async {
     try {
       final albums =
-          await SwingApiService().getAlbums(limit: 200, forceRefresh: refresh);
+          await SwingApiService().getAllAlbums(forceRefresh: refresh);
       if (!mounted) return true;
       setState(() => _albums = albums);
       _applySorting();
@@ -172,7 +177,7 @@ class LibraryTabState extends State<LibraryTab>
   Future<bool> _loadArtists({bool refresh = false}) async {
     try {
       final artists =
-          await SwingApiService().getArtists(limit: 200, forceRefresh: refresh);
+          await SwingApiService().getAllArtists(forceRefresh: refresh);
       if (!mounted) return true;
       setState(() => _artists = artists);
       _applySorting();

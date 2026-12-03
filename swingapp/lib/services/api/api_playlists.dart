@@ -20,6 +20,16 @@ List<Playlist> _parsePlaylists(String body) {
 }
 
 extension ApiPlaylists on SwingApiService {
+  /// Clé exacte utilisée par [getPlaylists] pour le cache JSON.
+  String get _playlistsCacheKey => Uri.parse('$_baseUrl/playlists').replace(
+        queryParameters: {'start': '0', 'limit': '200', 'no_tracks': 'true'},
+      ).toString();
+
+  /// Une mutation doit invalider la liste mise en cache, sinon la nouvelle
+  /// playlist n'apparaît qu'au bout du TTL (10 min).
+  Future<void> _invalidatePlaylistsCache() =>
+      ApiCacheService.instance.deleteCachedResponse(_playlistsCacheKey);
+
   // ── PLAYLISTS ──────────────────────────────────────────────────────────
   Future<List<Playlist>> getPlaylists({bool forceRefresh = false}) async {
     final uri = Uri.parse('$_baseUrl/playlists').replace(
@@ -99,6 +109,7 @@ extension ApiPlaylists on SwingApiService {
         body: json.encode({'name': name, 'description': description, 'is_public': isPublic}),
       );
       if (r.statusCode == 200 || r.statusCode == 201) {
+        await _invalidatePlaylistsCache();
         final data = json.decode(r.body);
         final pl = data['playlist'] ?? data['data'] ?? data;
         if (pl is Map) return Playlist.fromJson(pl as Map<String, dynamic>);
@@ -119,7 +130,11 @@ extension ApiPlaylists on SwingApiService {
         Uri.parse('$_baseUrl/playlists/$playlistId/update'),
         body: json.encode(body),
       );
-      return r.statusCode == 200;
+      if (r.statusCode == 200) {
+        await _invalidatePlaylistsCache();
+        return true;
+      }
+      return false;
     } catch (_) { return false; }
   }
 
@@ -130,7 +145,11 @@ extension ApiPlaylists on SwingApiService {
         Uri.parse('$_baseUrl/playlists/$playlistId/delete'),
         body: json.encode({}),
       );
-      return r.statusCode == 200;
+      if (r.statusCode == 200) {
+        await _invalidatePlaylistsCache();
+        return true;
+      }
+      return false;
     } catch (_) { return false; }
   }
 
@@ -142,7 +161,11 @@ extension ApiPlaylists on SwingApiService {
         Uri.parse('$_baseUrl/playlists/$playlistId/add'),
         body: json.encode({'trackhashes': trackHashes}),
       );
-      return r.statusCode == 200;
+      if (r.statusCode == 200) {
+        await _invalidatePlaylistsCache();
+        return true;
+      }
+      return false;
     } catch (_) { return false; }
   }
 
@@ -154,7 +177,11 @@ extension ApiPlaylists on SwingApiService {
         Uri.parse('$_baseUrl/playlists/$playlistId/remove'),
         body: json.encode({'trackhash': trackHash, 'index': index}),
       );
-      return r.statusCode == 200;
+      if (r.statusCode == 200) {
+        await _invalidatePlaylistsCache();
+        return true;
+      }
+      return false;
     } catch (_) { return false; }
   }
 
@@ -166,7 +193,11 @@ extension ApiPlaylists on SwingApiService {
         Uri.parse('$_baseUrl/playlists/$playlistId/reorder'),
         body: json.encode({'old_index': oldIndex, 'new_index': newIndex}),
       );
-      return r.statusCode == 200;
+      if (r.statusCode == 200) {
+        await _invalidatePlaylistsCache();
+        return true;
+      }
+      return false;
     } catch (_) { return false; }
   }
 

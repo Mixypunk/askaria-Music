@@ -98,8 +98,12 @@ class AskariaWidget : AppWidgetProvider() {
                 try {
                     val bmp = loadBitmap(artUrl)
                     if (bmp != null) {
-                        views.setImageViewBitmap(R.id.widget_artwork, bmp)
-                        mgr.updateAppWidget(id, views)
+                        // Mise à jour sur le thread principal : RemoteViews
+                        // n'est pas thread-safe.
+                        withContext(Dispatchers.Main) {
+                            views.setImageViewBitmap(R.id.widget_artwork, bmp)
+                            mgr.updateAppWidget(id, views)
+                        }
                     }
                 } catch (_: Exception) {}
             }
@@ -118,15 +122,27 @@ class AskariaWidget : AppWidgetProvider() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
     }
 
-    private fun loadBitmap(url: String): Bitmap? {
+    private fun loadBitmap(url: String, targetPx: Int = 256): Bitmap? {
         val conn = URL(url).openConnection() as HttpURLConnection
         conn.connectTimeout = 6000
         conn.readTimeout    = 6000
         return try {
             conn.connect()
-            if (conn.responseCode == 200)
-                BitmapFactory.decodeStream(conn.inputStream)
-            else null
+            if (conn.responseCode != 200) return null
+            val bytes = conn.inputStream.readBytes()
+
+            // Décoder les dimensions AVANT de charger l'image : sans
+            // redimensionnement, une pochette pleine résolution dépasse la
+            // limite Binder et provoque FAILED BINDER TRANSACTION.
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+            var sample = 1
+            while (bounds.outWidth / (sample * 2) >= targetPx &&
+                   bounds.outHeight / (sample * 2) >= targetPx) {
+                sample *= 2
+            }
+            val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
         } finally {
             conn.disconnect()
         }
