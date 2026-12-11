@@ -9,12 +9,33 @@ import '../services/api_service.dart';
 import '../widgets/artwork_widget.dart';
 import 'package:askaria/services/logger_service.dart';
 
+/// État d'un téléchargement hors ligne en cours (affiché dans l'UI).
+class OfflineDownloadProgress {
+  final String hash;
+  final String title;
+  int received = 0;
+
+  /// Taille totale annoncée par le serveur, `-1` si inconnue.
+  int total = -1;
+
+  OfflineDownloadProgress({required this.hash, required this.title});
+
+  /// Progression entre 0 et 1, ou `null` tant que la taille est inconnue.
+  double? get fraction {
+    if (total <= 0) return null;
+    return (received / total).clamp(0.0, 1.0);
+  }
+}
+
 class DownloadsProvider extends ChangeNotifier {
   final Set<String> _downloadedHashes = {};
   final Set<String> _offlinePlaylists = {};
+  final Map<String, OfflineDownloadProgress> _activeDownloads = {};
+  final Set<String> _cancelRequested = {};
   bool _isDownloadingPlaylist = false;
   bool _ready = false;
   int _offlineBytes = 0;
+  DateTime _lastProgressNotify = DateTime.fromMillisecondsSinceEpoch(0);
 
   List<Song> _downloadedSongs = [];
   List<Playlist> _downloadedPlaylists = [];
@@ -32,6 +53,22 @@ class DownloadsProvider extends ChangeNotifier {
 
   /// Espace total occupé par les fichiers audio hors ligne (octets).
   int get offlineBytes => _offlineBytes;
+
+  /// Téléchargements en cours, indexés par hash.
+  Map<String, OfflineDownloadProgress> get activeDownloads =>
+      Map.unmodifiable(_activeDownloads);
+
+  bool isDownloading(String hash) => _activeDownloads.containsKey(hash);
+
+  void _throttledNotify() {
+    final now = DateTime.now();
+    if (now.difference(_lastProgressNotify) <
+        const Duration(milliseconds: 250)) {
+      return;
+    }
+    _lastProgressNotify = now;
+    notifyListeners();
+  }
 
   DownloadsProvider() {
     refresh();
@@ -88,11 +125,19 @@ class DownloadsProvider extends ChangeNotifier {
       for (final f in files) {
         final name = fileName(f);
         if (name.endsWith('.meta.json')) continue;
-        // Résidu d'un téléchargement interrompu : ni audio ni hash valide.
+        // Un `.part` est un téléchargement incomplet : on le conserve pour la
+        // reprise, mais il ne compte ni dans la taille ni dans les hash locaux.
+        // Passé 7 jours sans reprise, il est purgé pour ne pas occuper
+        // indéfiniment l'espace de stockage.
         if (name.endsWith('.part')) {
-          try { await f.delete(); } catch (_) {}
+          try {
+            final age = DateTime.now().difference(f.statSync().modified);
+            if (age > const Duration(days: 7)) await f.delete();
+          } catch (_) {}
           continue;
         }
+        // Écriture de métadonnées interrompue (`.meta.json.tmp`).
+        if (name.endsWith('.tmp')) continue;
         audioHashes.add(name.split('.').first);
         try { total += f.lengthSync(); } catch (_) {}
       }
@@ -183,8 +228,9 @@ class DownloadsProvider extends ChangeNotifier {
       _downloadedHashes.clear();
       for (var t in tracks) {
         if (t['hash'] != null) {
-          // Ignorer les fichiers meta
-          if (!t['path'].toString().endsWith('.meta.json')) {
+          final path = t['path'].toString();
+          // Ignorer les métadonnées et les téléchargements partiels.
+          if (!path.endsWith('.meta.json') && !path.endsWith('.part')) {
             _downloadedHashes.add(t['hash']);
           }
         }
@@ -198,10 +244,22 @@ class DownloadsProvider extends ChangeNotifier {
     }
   }
 
-  Future<bool> downloadSong(Song song, BuildContext? context, {bool showSnackBar = true}) async {
-    if (!SwingApiService().canDownload) return false;
+  Future<bool> downloadSong(Song song, BuildContext? context,
+      {bool showSnackBar = true}) async {
+    final api = SwingApiService();
+    if (!api.canDownload) {
+      if (showSnackBar && context != null && context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+          content: Text('Téléchargement non autorisé pour ce compte'),
+          backgroundColor: Colors.redAccent,
+          behavior: SnackBarBehavior.floating,
+        ));
+      }
+      return false;
+    }
     if (isDownloaded(song.hash)) return true;
-    
+    if (_activeDownloads.containsKey(song.hash)) return false;
+
     if (showSnackBar && context != null && context.mounted) {
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(
         content: Text('Téléchargement de ${song.title}…'),
@@ -209,9 +267,33 @@ class DownloadsProvider extends ChangeNotifier {
         behavior: SnackBarBehavior.floating,
       ));
     }
-    
-    final path = await SwingApiService().downloadTrack(song);
-    
+
+    final progress =
+        OfflineDownloadProgress(hash: song.hash, title: song.title);
+    _activeDownloads[song.hash] = progress;
+    _cancelRequested.remove(song.hash);
+    notifyListeners();
+
+    String? path;
+    try {
+      path = await api.downloadTrack(
+        song,
+        onProgress: (received, total) {
+          final task = _activeDownloads[song.hash];
+          if (task == null) return;
+          task.received = received;
+          if (total > 0) task.total = total;
+          _throttledNotify();
+        },
+      );
+    } finally {
+      _activeDownloads.remove(song.hash);
+      _lastProgressNotify = DateTime.fromMillisecondsSinceEpoch(0);
+      notifyListeners();
+    }
+
+    final wasCancelled = _cancelRequested.remove(song.hash);
+
     if (path != null) {
       _downloadedHashes.add(song.hash);
       // Garantir la pochette hors ligne, même si elle n'a jamais été affichée.
@@ -228,14 +310,26 @@ class DownloadsProvider extends ChangeNotifier {
       return true;
     } else {
       if (showSnackBar && context != null && context.mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
-          content: Text('Échec du téléchargement'),
-          backgroundColor: Colors.redAccent,
+        final message = wasCancelled
+            ? 'Téléchargement annulé'
+            : (api.lastDownloadError ?? 'Échec du téléchargement');
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+          content: Text(message),
+          backgroundColor:
+              wasCancelled ? const Color(0xFF282828) : Colors.redAccent,
           behavior: SnackBarBehavior.floating,
         ));
       }
       return false;
     }
+  }
+
+  /// Annule un téléchargement en cours (sans supprimer un titre déjà terminé).
+  void cancelDownload(String hash) {
+    if (!_activeDownloads.containsKey(hash)) return;
+    _cancelRequested.add(hash);
+    SwingApiService().cancelDownload(hash);
+    notifyListeners();
   }
 
   Future<void> downloadPlaylist(
@@ -300,6 +394,7 @@ class DownloadsProvider extends ChangeNotifier {
 
   Future<void> deleteSong(String hash, String? filepath) async {
     // Interrompt aussi un éventuel téléchargement en cours pour ce hash.
+    cancelDownload(hash);
     SwingApiService().cancelDownload(hash);
     await SwingApiService().deleteOfflineTrack(hash, filepath ?? '');
     _downloadedHashes.remove(hash);
@@ -394,6 +489,8 @@ class DownloadsProvider extends ChangeNotifier {
           if (entity is! File) continue;
           final name = entity.uri.pathSegments.last;
           if (name.endsWith('.meta.json')) continue;
+          if (name.endsWith('.part')) continue;
+          if (name.endsWith('.tmp')) continue;
           localByHash[name.split('.').first] = entity.path;
         }
       }

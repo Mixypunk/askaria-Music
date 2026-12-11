@@ -3,6 +3,8 @@ name: Build AskaSound APK
 on:
   push:
     branches: [ main, master ]
+  pull_request:
+    branches: [ main, master ]
   workflow_dispatch:
     inputs:
       version_name:
@@ -88,6 +90,17 @@ jobs:
         working-directory: swingapp
         run: flutter pub get
 
+      # ── Qualité : analyse statique + tests unitaires ──────────────────
+      # Les infos (dépréciations, style) ne bloquent pas le build ; les
+      # erreurs et les warnings (imports morts, code inatteignable…) oui.
+      - name: Flutter analyze
+        working-directory: swingapp
+        run: flutter analyze --no-fatal-infos
+
+      - name: Flutter test
+        working-directory: swingapp
+        run: flutter test --reporter expanded
+
       # ── Gradle : pré-téléchargement avec retry ────────────────────────
       # services.gradle.org redirige vers les releases GitHub, qui renvoient
       # parfois des 504 transitoires (déjà vu en CI). On télécharge la
@@ -149,7 +162,10 @@ jobs:
           retention-days: 30
 
       # ── Créer GitHub Release ──────────────────────────────────────────
+      # Jamais depuis une pull_request : un run de PR ne doit pas publier de
+      # tag ni de release (l'auto-update des utilisateurs pointerait dessus).
       - name: Create GitHub Release
+        if: github.event_name != 'pull_request'
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.version.outputs.tag }}

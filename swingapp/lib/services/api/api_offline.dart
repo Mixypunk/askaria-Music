@@ -1,5 +1,8 @@
 part of '../api_service.dart';
 
+/// Marge de sécurité conservée libre sur le disque avant un téléchargement.
+const int _downloadStorageMargin = 20 * 1024 * 1024;
+
 extension ApiOffline on SwingApiService {
   // ── TÉLÉCHARGEMENT OFFLINE ───────────────────────────────────────────────────
   String getDownloadUrl(String hash) => '$_baseUrl/download/$hash';
@@ -7,11 +10,16 @@ extension ApiOffline on SwingApiService {
   Future<String?> downloadTrack(Song song, {
     void Function(int received, int total)? onProgress,
   }) async {
-    File? cleanup;
+    lastDownloadError = null;
+    File? partFile;
     IOSink? sink;
+    bool cancelled = false;
     final cleanHash = song.hash.replaceAll(RegExp(r'[^a-zA-Z0-9_-]'), '');
     try {
-      if (cleanHash.isEmpty) return null;
+      if (cleanHash.isEmpty) {
+        lastDownloadError = 'Titre invalide';
+        return null;
+      }
       // Un nouveau téléchargement annule une demande d'annulation précédente.
       _cancelledDownloads.remove(cleanHash);
 
@@ -35,25 +43,78 @@ extension ApiOffline on SwingApiService {
         await file.delete();
       }
 
+      // Reprise : un `.part` existant est complété via une requête `Range`.
+      partFile = File('${offlineDir.path}/$safe.part');
+      int existing = 0;
+      try {
+        if (await partFile.exists()) existing = await partFile.length();
+      } catch (_) { existing = 0; }
+
       final uri = Uri.parse(getDownloadUrl(cleanHash));
       final req  = http.Request('GET', uri);
       req.headers['Authorization'] = 'Bearer $_accessToken';
+      if (existing > 0) req.headers['Range'] = 'bytes=$existing-';
 
       final streamed = await _client.send(req);
-      if (streamed.statusCode != 200) return null;
 
-      final total  = streamed.contentLength ?? -1;
-      int received = 0;
+      int total;
+      bool resuming = false;
+      if (existing > 0 && streamed.statusCode == 206) {
+        resuming = true;
+        final remaining = streamed.contentLength;
+        total = _totalFromContentRange(
+          streamed.headers['content-range'],
+          remaining == null ? -1 : existing + remaining,
+        );
+      } else if (streamed.statusCode == 200) {
+        // Serveur sans support Range (ou fichier inconnu) : on repart de zéro.
+        existing = 0;
+        resuming = false;
+        total = streamed.contentLength ?? -1;
+      } else if (streamed.statusCode == 416 && existing > 0) {
+        // Le `.part` couvre déjà tout le fichier (crash entre la fin du flux
+        // et le rename) : on le finalise sans rien retélécharger.
+        final full = _totalFromContentRange(
+          streamed.headers['content-range'],
+          -1,
+        );
+        if (full > 0 && existing >= full) {
+          if (await file.exists()) await file.delete();
+          await partFile.rename(file.path);
+          await _saveOfflineMeta(song, file.path, ext: ext);
+          return file.path;
+        }
+        lastDownloadError = 'Erreur serveur (416)';
+        return null;
+      } else if (streamed.statusCode == 401 || streamed.statusCode == 403) {
+        lastDownloadError = 'Téléchargement non autorisé';
+        return null;
+      } else {
+        lastDownloadError = 'Erreur serveur (${streamed.statusCode})';
+        return null;
+      }
 
-      // Écriture dans un fichier `.part` : un flux coupé ne laisse jamais un
-      // fichier final tronqué qui serait ensuite considéré comme téléchargé.
-      final partFile = File('${offlineDir.path}/$safe.part');
-      cleanup = partFile;
-      if (await partFile.exists()) await partFile.delete();
-      sink = partFile.openWrite();
+      // Contrôle d'espace disque : on garde une marge de sécurité.
+      final available = await getAvailableStorageBytes();
+      if (available != null && total > 0) {
+        final needed = total - existing;
+        if (needed > 0 && needed + _downloadStorageMargin > available) {
+          lastDownloadError =
+              'Espace insuffisant : ${_formatMegabytes(needed)} requis';
+          return null;
+        }
+      }
+
+      int received = existing;
+      sink = resuming
+          ? partFile.openWrite(mode: FileMode.append)
+          : partFile.openWrite();
 
       await for (final chunk in streamed.stream) {
-        if (_cancelledDownloads.contains(cleanHash)) break;
+        if (_cancelledDownloads.contains(cleanHash)) {
+          cancelled = true;
+          break;
+        }
         sink.add(chunk);
         received += chunk.length;
         onProgress?.call(received, total);
@@ -62,36 +123,75 @@ extension ApiOffline on SwingApiService {
       await sink.close();
       sink = null;
 
+      if (cancelled) {
+        // Annulation explicite : le `.part` ne sert plus à rien.
+        lastDownloadError = 'Téléchargement annulé';
+        try { await partFile.delete(); } catch (_) {}
+        return null;
+      }
+
       // Vérification d'intégrité minimale : taille annoncée vs reçue.
+      // En cas d'échec on CONSERVE le `.part` : le prochain essai reprendra
+      // là où le flux s'est arrêté au lieu de tout retélécharger.
       if (received == 0 || (total > 0 && received != total)) {
-        await partFile.delete();
-        cleanup = null;
+        lastDownloadError = received == 0
+            ? 'Aucune donnée reçue'
+            : 'Téléchargement incomplet — relancez pour reprendre';
         return null;
       }
 
       if (await file.exists()) await file.delete();
       await partFile.rename(file.path);
-      cleanup = null;
 
       // Sauvegarder les métadonnées pour affichage dans Downloads screen
       await _saveOfflineMeta(song, file.path, ext: ext);
 
       return file.path;
     } catch (e) {
+      lastDownloadError = 'Réseau interrompu — relancez pour reprendre';
       debugPrint('downloadTrack error: $e');
       return null;
     } finally {
       try { await sink?.close(); } catch (_) {}
-      try {
-        if (cleanup != null && await cleanup.exists()) await cleanup.delete();
-      } catch (_) {}
+      // Ne jamais supprimer un `.part` non annulé : il permet la reprise.
+      if (cancelled && partFile != null) {
+        try { if (await partFile.exists()) await partFile.delete(); } catch (_) {}
+      }
       _cancelledDownloads.remove(cleanHash);
     }
   }
 
+  String _formatMegabytes(int bytes) =>
+      '${(bytes / (1024 * 1024)).toStringAsFixed(1)} Mo';
+
+  int _totalFromContentRange(String? header, int fallback) {
+    if (header != null) {
+      final slash = header.lastIndexOf('/');
+      if (slash >= 0) {
+        final parsed = int.tryParse(header.substring(slash + 1).trim());
+        if (parsed != null && parsed > 0) return parsed;
+      }
+    }
+    return fallback;
+  }
+
+  /// Espace libre (octets) sur le stockage de l'application.
+  ///
+  /// Fourni par Android via un MethodChannel ; retourne `null` sur les
+  /// plateformes qui ne l'implémentent pas (le contrôle est alors ignoré).
+  Future<int?> getAvailableStorageBytes() async {
+    try {
+      const channel = MethodChannel('com.mixypunk.askasound/storage');
+      final value = await channel.invokeMethod<num>('availableBytes');
+      return value?.toInt();
+    } catch (_) {
+      return null;
+    }
+  }
+
   /// Demande l'interruption d'un téléchargement en cours. Le fichier `.part`
-  /// est supprimé par le `finally` de [downloadTrack] (aucun fichier final
-  /// tronqué, aucun résidu).
+  /// est supprimé (un téléchargement annulé volontairement ne doit pas être
+  /// repris). Les coupures réseau, elles, conservent le `.part` pour la reprise.
   void cancelDownload(String hash) {
     final safe = _sanitizeHash(hash);
     if (safe.isNotEmpty) _cancelledDownloads.add(safe);
@@ -115,7 +215,10 @@ extension ApiOffline on SwingApiService {
         'ext':        ext,
         'downloaded': DateTime.now().toIso8601String(),
       };
-      await metaFile.writeAsString(json.encode(meta));
+      // Écriture atomique : un arrêt brutal ne laisse pas un meta tronqué.
+      final tmp = File('${metaFile.path}.tmp');
+      await tmp.writeAsString(json.encode(meta), flush: true);
+      await tmp.rename(metaFile.path);
     } catch (e) { debugPrint('meta error: $e'); }
   }
 
@@ -169,11 +272,19 @@ extension ApiOffline on SwingApiService {
       final dir      = await getApplicationDocumentsDirectory();
       final offlineDir = Directory('${dir.path}/offline');
       if (!offlineDir.existsSync()) return [];
-      return offlineDir
-          .listSync()
-          .whereType<File>()
-          .map((f) => {'path': f.path, 'hash': f.path.split('/').last.split('.').first})
-          .toList();
+      final tracks = <Map<String, dynamic>>[];
+      await for (final entity in offlineDir.list()) {
+        if (entity is! File) continue;
+        final name = entity.uri.pathSegments.last;
+        // Ni métadonnées, ni fichiers partiels/temporaires : uniquement l'audio final.
+        if (name.endsWith('.meta.json')) continue;
+        if (name.endsWith('.part')) continue;
+        if (name.endsWith('.tmp')) continue;
+        final hash = name.split('.').first;
+        if (hash.isEmpty) continue;
+        tracks.add({'path': entity.path, 'hash': hash});
+      }
+      return tracks;
     } catch (_) { return []; }
   }
 

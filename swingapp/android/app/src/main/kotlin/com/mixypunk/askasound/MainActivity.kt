@@ -6,6 +6,7 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.net.Uri
 import android.os.Build
+import android.os.StatFs
 import androidx.core.content.FileProvider
 import com.ryanheise.audioservice.AudioServiceActivity
 import io.flutter.embedding.engine.FlutterEngine
@@ -18,6 +19,7 @@ class MainActivity : AudioServiceActivity() {
     private val INSTALL_CHANNEL = "com.mixypunk.askasound/install"
     private val WIDGET_CHANNEL  = "com.mixypunk.askasound/widget"
     private val WIDGET_EVENTS   = "com.mixypunk.askasound/widget_events"
+    private val STORAGE_CHANNEL = "com.mixypunk.askasound/storage"
 
     // EventChannel pour envoyer les actions du widget vers Flutter
     private var eventSink: EventChannel.EventSink? = null
@@ -71,6 +73,22 @@ class MainActivity : AudioServiceActivity() {
                         }
                         sendBroadcast(intent)
                         result.success(true)
+                    }
+                    else -> result.notImplemented()
+                }
+            }
+
+        // ── Canal espace de stockage ────────────────────────────────────
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, STORAGE_CHANNEL)
+            .setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "availableBytes" -> {
+                        try {
+                            val stat = StatFs(filesDir.path)
+                            result.success(stat.availableBytes)
+                        } catch (e: Exception) {
+                            result.error("STORAGE_ERROR", e.message, null)
+                        }
                     }
                     else -> result.notImplemented()
                 }

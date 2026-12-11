@@ -28,6 +28,8 @@ class SongTile extends StatelessWidget {
     // Selector ciblé : ne rebuild que si l'état de DL de CE titre change
     final isDownloaded = context.select<DownloadsProvider, bool>(
         (d) => d.isDownloaded(song.hash));
+    final isDownloading = context.select<DownloadsProvider, bool>(
+        (d) => d.isDownloading(song.hash));
 
     return InkWell(
       onTap: onTap ?? () => context.read<PlayerProvider>().playSong(
@@ -83,6 +85,18 @@ class SongTile extends StatelessWidget {
             ],
           )),
           // Durée
+          if (isDownloading)
+            Padding(
+              padding: EdgeInsets.only(right: 6),
+              child: SizedBox(
+                width: 13,
+                height: 13,
+                child: CircularProgressIndicator(
+                  strokeWidth: 1.6,
+                  color: Sp.g2,
+                ),
+              ),
+            ),
           Text(song.formattedDuration,
             style: TextStyle(color: Sp.white40, fontSize: 12)),
           SizedBox(width: 4),
@@ -99,6 +113,9 @@ class SongTile extends StatelessWidget {
               if (isDownloaded)
                 _menuItemRed('delete_dl', Icons.delete_outline_rounded,
                     'Supprimer le téléchargement')
+              else if (isDownloading)
+                _menuItemRed('cancel_dl', Icons.close_rounded,
+                    'Annuler le téléchargement')
               else
                 _menuItem('download', Icons.download_rounded, 'Télécharger'),
               if (onRemove != null)
@@ -113,6 +130,10 @@ class SongTile extends StatelessWidget {
               }
               if (v == 'delete_dl') {
                 context.read<DownloadsProvider>().deleteSong(song.hash, song.filepath);
+                return;
+              }
+              if (v == 'cancel_dl') {
+                context.read<DownloadsProvider>().cancelDownload(song.hash);
                 return;
               }
               final p = context.read<PlayerProvider>();

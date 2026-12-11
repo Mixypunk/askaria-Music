@@ -1,7 +1,6 @@
 import 'dart:io';
 import 'dart:convert';
 import 'dart:async';
-import 'dart:math';
 import 'package:flutter/foundation.dart';
 import 'package:just_audio/just_audio.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -29,7 +28,6 @@ enum RepeatMode { off, all, one }
 class PlayerProvider extends ChangeNotifier {
   late final AudioPlayer _player;
   final SwingApiService _api = SwingApiService();
-  final _random = Random();
 
   // ConcatenatingAudioSource — Android voit une vraie playlist
   // → affiche les boutons Précédent/Suivant dans la notification

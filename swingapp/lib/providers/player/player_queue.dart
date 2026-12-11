@@ -205,10 +205,11 @@ extension PlayerQueueExt on PlayerProvider {
     if (restoreVolume && _player.volume < _volume) {
       await _player.setVolume(_volume);
     }
-    if (_shuffle) {
-      final idx = _random.nextInt(_queue.length);
-      await _player.seek(Duration.zero, index: idx);
-    } else if (_player.hasNext) {
+    // En mode aléatoire, just_audio a déjà mélangé son ordre interne : on le
+    // laisse avancer dans CET ordre (lecture sans répétition) au lieu de tirer
+    // un index au hasard. `previous()` peut ainsi revenir au titre réellement
+    // joué juste avant.
+    if (_player.hasNext) {
       await _player.seekToNext();
     } else if (_repeatMode == RepeatMode.all) {
       await _player.seek(Duration.zero, index: 0);
@@ -225,10 +226,9 @@ extension PlayerQueueExt on PlayerProvider {
       await _player.seek(Duration.zero);
       return;
     }
-    if (_shuffle) {
-      final idx = _random.nextInt(_queue.length);
-      await _player.seek(Duration.zero, index: idx);
-    } else if (_player.hasPrevious) {
+    // Même logique pour le retour : `seekToPrevious` suit l'historique réel
+    // de l'ordre courant (y compris mélangé), contrairement à un tirage random.
+    if (_player.hasPrevious) {
       await _player.seekToPrevious();
     } else if (_repeatMode == RepeatMode.all) {
       await _player.seek(Duration.zero, index: _queue.length - 1);

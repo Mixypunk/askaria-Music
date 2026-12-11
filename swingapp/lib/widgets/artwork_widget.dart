@@ -1,4 +1,5 @@
 import 'dart:typed_data';
+import 'dart:async';
 import 'package:flutter/material.dart';
 import '../main.dart';
 import 'package:http/http.dart' as http;
@@ -8,22 +9,38 @@ import 'dart:io';
 import 'package:path_provider/path_provider.dart';
 import 'package:askaria/services/logger_service.dart';
 
-// Cache hybride : LRU RAM (100) + Cache Disque asynchrone
+// Cache hybride : LRU RAM (100) + Cache Disque asynchrone borné.
 class _ImageCache {
   static const _maxSize = 100;
+  static const _maxDiskBytes = 250 * 1024 * 1024; // 250 Mo
+  static const _maxDiskFiles = 800;
+  static const _trimEvery = 15;
+
+  final String _folder;
+  final bool _trimDisk;
   final _map = <String, Uint8List>{};
   final _order = <String>[];
   Directory? _cacheDir;
+  bool _trimming = false;
+  int _putCount = 0;
+  late final Future<void> _ready;
 
-  _ImageCache() {
-    _initDir();
+  _ImageCache({String folder = 'art_cache', bool trimDisk = true})
+      : _folder = folder,
+        _trimDisk = trimDisk {
+    _ready = _initDir();
   }
 
   Future<void> _initDir() async {
-    final temp = await getTemporaryDirectory();
-    _cacheDir = Directory('${temp.path}/art_cache');
-    if (!await _cacheDir!.exists()) {
-      await _cacheDir!.create(recursive: true);
+    try {
+      final temp = await getTemporaryDirectory();
+      _cacheDir = Directory('${temp.path}/$_folder');
+      if (!await _cacheDir!.exists()) {
+        await _cacheDir!.create(recursive: true);
+      }
+      if (_trimDisk) unawaited(_trimDiskCache());
+    } catch (e) {
+      LoggerService.warning('Initialisation cache images ignorée', e);
     }
   }
 
@@ -43,7 +60,8 @@ class _ImageCache {
     final ram = getSync(key);
     if (ram != null) return ram;
 
-    // Fallback disque
+    // Fallback disque (en attendant la fin de l'initialisation si nécessaire)
+    await _ready;
     if (_cacheDir == null) return null;
     final file = File('${_cacheDir!.path}/${_sanitize(key)}');
     if (await file.exists()) {
@@ -69,10 +87,62 @@ class _ImageCache {
 
   void put(String key, Uint8List data) {
     _putRam(key, data);
-    // Sauvegarde disque asynchrone
+    // Sauvegarde disque asynchrone (attend l'init si elle est encore en cours).
     if (_cacheDir != null) {
-      final file = File('${_cacheDir!.path}/${_sanitize(key)}');
-      file.writeAsBytes(data, flush: true).catchError((_) => file);
+      _writeDisk(key, data);
+    } else {
+      unawaited(_ready.then((_) => _writeDisk(key, data)));
+    }
+    if (_trimDisk) {
+      _putCount++;
+      if (_putCount % _trimEvery == 0) unawaited(_trimDiskCache());
+    }
+  }
+
+  void _writeDisk(String key, Uint8List data) {
+    final dir = _cacheDir;
+    if (dir == null) return;
+    final file = File('${dir.path}/${_sanitize(key)}');
+    file.writeAsBytes(data, flush: true).catchError((_) => file);
+  }
+
+  /// Évince les images les plus anciennes quand le cache disque dépasse sa
+  /// limite (nombre de fichiers ou octets). Le cache `offline_art` est épinglé
+  /// (pas de trim) pour que les pochettes hors ligne restent disponibles.
+  Future<void> _trimDiskCache() async {
+    final dir = _cacheDir;
+    if (_trimming || dir == null || !await dir.exists()) return;
+    _trimming = true;
+    try {
+      final files = <File>[];
+      int total = 0;
+      await for (final entity in dir.list()) {
+        if (entity is! File) continue;
+        files.add(entity);
+        try { total += await entity.length(); } catch (_) {}
+      }
+      if (files.length <= _maxDiskFiles && total <= _maxDiskBytes) return;
+
+      final stats = <MapEntry<File, DateTime>>[];
+      for (final f in files) {
+        try { stats.add(MapEntry(f, (await f.stat()).modified)); } catch (_) {}
+      }
+      stats.sort((a, b) => a.value.compareTo(b.value));
+
+      int count = files.length;
+      for (final entry in stats) {
+        if (count <= _maxDiskFiles && total <= _maxDiskBytes) break;
+        try {
+          final len = await entry.key.length();
+          await entry.key.delete();
+          total -= len;
+          count--;
+        } catch (_) {}
+      }
+    } catch (e) {
+      LoggerService.warning('Nettoyage cache images ignoré', e);
+    } finally {
+      _trimming = false;
     }
   }
 
@@ -89,7 +159,15 @@ class _ImageCache {
 }
 
 final artCache = _ImageCache();
+// Cache épinglé pour les pochettes nécessaires hors ligne : jamais évincé par
+// le nettoyage automatique du cache visuel.
+final offlineArtCache = _ImageCache(folder: 'offline_art', trimDisk: false);
 final _inFlight = <String, Future<Uint8List?>>{};
+
+/// Cherche une image dans le cache hors ligne puis dans le cache visuel normal.
+Future<Uint8List?> _getCachedArtwork(String url) async {
+  return await offlineArtCache.getAsync(url) ?? await artCache.getAsync(url);
+}
 
 /// Pré-télécharge une image et l'écrit dans le cache disque partagé.
 ///
@@ -97,13 +175,13 @@ final _inFlight = <String, Future<Uint8List?>>{};
 /// garantie disponible même si l'utilisateur ne l'a jamais affichée avant.
 Future<void> prefetchArtwork(String url, {Map<String, String>? headers}) async {
   if (url.isEmpty) return;
-  if (await artCache.getAsync(url) != null) return;
+  if (await offlineArtCache.getAsync(url) != null) return;
   try {
     final response = await http
         .get(Uri.parse(url), headers: headers)
         .timeout(const Duration(seconds: 10));
     if (response.statusCode == 200 && response.bodyBytes.isNotEmpty) {
-      artCache.put(url, response.bodyBytes);
+      offlineArtCache.put(url, response.bodyBytes);
     }
   } catch (e) {
     LoggerService.warning('prefetchArtwork ignoré', e);
@@ -160,7 +238,7 @@ class _ArtworkWidgetState extends State<ArtworkWidget> {
     final url = api.getArtworkUrl(widget.hash);
 
     // Vérifier le cache d'abord (RAM puis Disque)
-    final cached = await artCache.getAsync(url);
+    final cached = await _getCachedArtwork(url);
     if (cached != null) {
       if (mounted) setState(() { _bytes = cached; _loading = false; });
       return;
@@ -297,7 +375,7 @@ class _NetImageState extends State<NetImage> {
       return;
     }
     // Cache LRU partagé
-    final cached = await artCache.getAsync(widget.url);
+    final cached = await _getCachedArtwork(widget.url);
     if (cached != null) {
       if (mounted) setState(() { _bytes = cached; _loading = false; });
       return;

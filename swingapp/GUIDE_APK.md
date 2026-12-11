@@ -1,76 +1,55 @@
-# 📱 Guide — Obtenir ton APK SwingApp
+# Guide — installer et mettre à jour Askaria
 
-## Étapes pour avoir ton APK en 5 minutes
+L'APK est publié automatiquement par GitHub Actions à chaque build.
 
----
+- Releases : <https://github.com/Mixypunk/askaria-Music/releases>
+- Dernière version = release marquée **Latest**
 
-### ÉTAPE 1 — Créer un compte GitHub (si tu n'en as pas)
-👉 https://github.com/signup  
-C'est gratuit.
+## 1. Installer l'application
 
----
+1. Sur le téléphone, ouvrir la page des releases :
+   <https://github.com/Mixypunk/askaria-Music/releases/latest>
+2. Télécharger le fichier `AskaSound-vX.Y.Z.apk`.
+3. Ouvrir le fichier téléchargé → **Installer**.
+4. Si Android le demande, autoriser l'installation depuis cette source
+   (Paramètres → Applications → Accès spéciaux → Installer des applis inconnues).
 
-### ÉTAPE 2 — Créer un nouveau dépôt
-1. Va sur https://github.com/new
-2. Nom du dépôt : `swingapp` (ou ce que tu veux)
-3. Laisse tout par défaut
-4. Clique **"Create repository"**
+## 2. Première connexion
 
----
+1. Lancer l'application.
+2. Saisir l'adresse du serveur (par défaut `https://askaria-music.duckdns.org`).
+   - en local, par exemple `http://192.168.1.253:7777` ;
+   - l'adresse doit inclure `http://` ou `https://`, sans `/` final.
+3. Se connecter avec l'identifiant et le mot de passe du compte Askaria.
+4. (Optionnel) Appairer la TV depuis **Réglages → Connecter la TV**.
 
-### ÉTAPE 3 — Uploader les fichiers
-Sur la page de ton dépôt vide, clique **"uploading an existing file"**
+## 3. Mises à jour
 
-Glisse-dépose **tout le contenu du dossier `swingapp`** (le dossier extrait du ZIP) :
-- `.github/`
-- `android/`
-- `lib/`
-- `pubspec.yaml`
-- `README.md`
-- `.gitignore`
+L'application vérifie elle-même les nouvelles releases et propose l'installation :
 
-Clique **"Commit changes"**
+- **Réglages → Vérifier maintenant** pour forcer la vérification ;
+- l'APK téléchargé est vérifié (taille, magic bytes ZIP, SHA-256 de la release)
+  avant d'être proposé à l'installation ;
+- en cas d'échec de vérification, le fichier est supprimé et rien n'est installé.
 
----
+## 4. Dépannage
 
-### ÉTAPE 4 — Regarder le build se faire
-1. Va dans l'onglet **"Actions"** de ton dépôt
-2. Tu verras le workflow **"Build SwingApp APK"** tourner (environ 5-8 minutes)
-3. Une icône jaune = en cours, verte = fini ✅, rouge = erreur
+| Problème | Solution |
+|---|---|
+| « Serveur injoignable » | Vérifier l'adresse (http/https, port) et que le téléphone est sur le même réseau ou connecté au VPN. |
+| « Téléchargement non autorisé » | Le compte n'a pas la permission de télécharger ; la demander côté serveur. |
+| Téléchargement interrompu | Relancer : la reprise continue avec le fichier `.part` (jusqu'à 7 jours). |
+| Espace insuffisant | L'app refuse un téléchargement qui dépasserait l'espace libre (marge de 20 Mo). Libérer de la place ou supprimer des titres hors ligne. |
+| L'app ne se met pas à jour | Vérifier que la release GitHub est bien marquée **Latest** et que l'app a accès à Internet. |
+| Pochette manquante hors ligne | Re-télécharger le titre : la pochette est mise en cache au moment du téléchargement. |
 
----
+## 5. Build manuel (développeurs)
 
-### ÉTAPE 5 — Télécharger l'APK
-**Option A — Via les Releases (recommandé) :**
-1. Va dans **"Releases"** (barre latérale droite)
-2. Clique sur la dernière release
-3. Télécharge `app-release.apk`
+Voir [`README.md`](README.md). En résumé, depuis ce dossier :
 
-**Option B — Via les Artifacts :**
-1. Clique sur le workflow terminé dans "Actions"
-2. En bas de la page, clique **"SwingApp-release"**
-3. Télécharge le ZIP → extrais l'APK
+```bash
+flutter pub get
+flutter build apk --release
+```
 
----
-
-### ÉTAPE 6 — Installer sur Android
-1. Transfère l'APK sur ton téléphone (USB, email, Google Drive...)
-2. Ouvre le fichier APK
-3. Android va demander d'autoriser les "sources inconnues" → accepte
-4. L'app s'installe !
-
----
-
-## 🔧 Pour modifier l'app plus tard
-
-Modifie les fichiers directement sur GitHub et un nouveau build se lance automatiquement !
-
----
-
-## ❓ En cas de problème
-
-Si le build échoue (croix rouge dans Actions) :
-- Clique sur le workflow
-- Clique sur "build-apk" 
-- Lis les logs en rouge pour voir l'erreur
-- Contacte-moi avec le message d'erreur
+L'APK signé de la CI se trouve dans les artefacts de l'onglet **Actions**.

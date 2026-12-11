@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'package:crypto/crypto.dart';
@@ -8,8 +9,16 @@ class ApiCacheService {
   static final ApiCacheService instance = ApiCacheService._();
   ApiCacheService._();
 
+  /// Taille maximale du cache JSON sur disque (50 Mo).
+  static const int _maxBytes = 50 * 1024 * 1024;
+
+  /// Durée de conservation maximale d'une réponse.
+  static const Duration _maxAge = Duration(days: 14);
+
   Directory? _cacheDir;
   bool _initDone = false;
+  bool _trimming = false;
+  DateTime _lastTrim = DateTime.fromMillisecondsSinceEpoch(0);
 
   Future<void> _init() async {
     if (_initDone) return;
@@ -20,6 +29,7 @@ class ApiCacheService {
         await _cacheDir!.create(recursive: true);
       }
       _initDone = true;
+      unawaited(_maybeEnforceLimits());
     } catch (e) {
       LoggerService.warning('Impossible d\'initialiser le cache JSON', e);
     }
@@ -103,6 +113,7 @@ class ApiCacheService {
       final tempFile = File(tempPath);
       await tempFile.writeAsString(body, flush: true);
       await tempFile.rename(targetPath);
+      unawaited(_maybeEnforceLimits());
     } catch (e) {
       LoggerService.warning('Erreur écriture cache JSON: $url', e);
       // Nettoyer le fichier temporaire en cas d'erreur
@@ -124,6 +135,64 @@ class ApiCacheService {
         await file.delete();
       }
     } catch (_) {}
+  }
+
+  /// Applique les limites au plus une fois toutes les 30 secondes.
+  Future<void> _maybeEnforceLimits() async {
+    if (_trimming) return;
+    final now = DateTime.now();
+    if (now.difference(_lastTrim) < const Duration(seconds: 30)) return;
+    _lastTrim = now;
+    _trimming = true;
+    try {
+      await _enforceLimits();
+    } catch (e) {
+      LoggerService.warning('Nettoyage cache JSON ignoré', e);
+    } finally {
+      _trimming = false;
+    }
+  }
+
+  /// Supprime les réponses expirées puis les plus anciennes jusqu'à repasser
+  /// sous [_maxBytes]. Sans cela, le cache JSON grossissait indéfiniment.
+  Future<void> _enforceLimits() async {
+    final dir = _cacheDir;
+    if (dir == null || !await dir.exists()) return;
+
+    final entries = <MapEntry<File, FileStat>>[];
+    await for (final entity in dir.list()) {
+      if (entity is! File) continue;
+      final name = entity.uri.pathSegments.last;
+      try {
+        final stat = await entity.stat();
+        if (name.endsWith('.tmp')) {
+          // Écriture interrompue : nettoyer après 10 minutes.
+          if (DateTime.now().difference(stat.modified) >
+              const Duration(minutes: 10)) {
+            await entity.delete();
+          }
+          continue;
+        }
+        if (!name.endsWith('.json')) continue;
+        if (DateTime.now().difference(stat.modified) > _maxAge) {
+          await entity.delete();
+          continue;
+        }
+        entries.add(MapEntry(entity, stat));
+      } catch (_) {}
+    }
+
+    int total = entries.fold(0, (sum, e) => sum + e.value.size);
+    if (total <= _maxBytes) return;
+
+    entries.sort((a, b) => a.value.modified.compareTo(b.value.modified));
+    for (final entry in entries) {
+      if (total <= _maxBytes) break;
+      try {
+        await entry.key.delete();
+        total -= entry.value.size;
+      } catch (_) {}
+    }
   }
 
   /// Vide l'intégralité du cache JSON.

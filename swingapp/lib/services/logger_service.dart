@@ -12,7 +12,9 @@ class LoggerService {
     if (stackTrace != null) {
       debugPrint('   StackTrace:\n$stackTrace');
     }
-    // TODO: Send to Crashlytics or Askaria backend in production
+    // Les erreurs sont visibles via `flutter logs`. Aucun backend de
+    // crash-reporting n'est branché : ne pas ajouter d'appel réseau ici (il
+    // pourrait boucler avec les erreurs du client HTTP lui-même).
   }
 
   static void warning(String message, [dynamic error]) {

@@ -1,0 +1,21 @@
+# Analyse statique de l'app Askaria.
+#
+# Aligné sur `flutter_lints` (déclaré dans pubspec.yaml) et utilisé par la CI
+# (.github/workflows/build.yml : `flutter analyze` puis `flutter test`).
+include: package:flutter_lints/flutter.yaml
+
+analyzer:
+  exclude:
+    - build/**
+    - "**/*.g.dart"
+    - "**/*.freezed.dart"
+
+linter:
+  rules:
+    # Le code existant utilise massivement const là où c'est possible ; on
+    # n'impose pas la règle inverse pour éviter du bruit sans valeur.
+    prefer_const_constructors: false
+    prefer_const_literals_to_create_immutables: false
+    # Les messages d'erreur utilisateur sont en français : pas de règle de
+    # style sur les littéraux de chaîne.
+    prefer_single_quotes: false

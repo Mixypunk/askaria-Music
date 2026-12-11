@@ -2,6 +2,7 @@ import 'dart:io';
 import 'dart:async';
 import 'dart:convert';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
 import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -17,7 +18,7 @@ import 'widget_service.dart';
 import 'network_quality_service.dart';
 import 'avatar_store.dart';
 import 'color_service.dart';
-import '../widgets/artwork_widget.dart' show artCache;
+import '../widgets/artwork_widget.dart' show artCache, offlineArtCache;
 
 part 'api/api_music.dart';
 part 'api/api_playlists.dart';
@@ -114,6 +115,9 @@ class SwingApiService {
 
   /// Hashes dont le téléchargement hors ligne doit être interrompu.
   final Set<String> _cancelledDownloads = {};
+
+  /// Dernière erreur rencontrée par [downloadTrack] (affichée par l'UI).
+  String? lastDownloadError;
 
   /// Cache du chemin du répertoire hors-ligne (initialisé au démarrage)
   String? offlineDirPath;
@@ -363,6 +367,7 @@ class SwingApiService {
     } catch (_) {}
     ColorService.clearCache();
     artCache.clear();
+    offlineArtCache.clear();
 
     // 6. Réinitialiser le widget Android natif
     await WidgetService.instance.clear();

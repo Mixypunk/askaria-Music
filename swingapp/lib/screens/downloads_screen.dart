@@ -209,7 +209,7 @@ class _DownloadsScreenState extends State<DownloadsScreen> {
               ? Center(
                   child:
                       CircularProgressIndicator(color: Sp.g2, strokeWidth: 2))
-              : isEmpty
+              : (isEmpty && dl.activeDownloads.isEmpty)
                   ? OfflineEmptyState(
                       title: 'Aucun contenu hors-ligne',
                       message:
@@ -220,6 +220,16 @@ class _DownloadsScreenState extends State<DownloadsScreen> {
                     )
                   : CustomScrollView(
                       slivers: [
+                        // ── Téléchargements en cours ──────────────────
+                        if (dl.activeDownloads.isNotEmpty)
+                          SliverToBoxAdapter(
+                            child: _ActiveDownloadsSection(
+                              tasks: dl.activeDownloads.values.toList(),
+                              onCancel: dl.cancelDownload,
+                            ),
+                          ),
+
+                        if (!isEmpty) ...[
                         // ── Résumé stockage + actions ─────────────────
                         SliverToBoxAdapter(
                           child: _OfflineStorageHeader(
@@ -351,6 +361,8 @@ class _DownloadsScreenState extends State<DownloadsScreen> {
                           ),
                         ],
 
+                        ], // fin du bloc `if (!isEmpty)`
+
                         SliverToBoxAdapter(child: SizedBox(height: 40)),
                       ],
                     ),
@@ -427,6 +439,108 @@ class _DownloadsScreenState extends State<DownloadsScreen> {
           ),
         ]),
       );
+}
+
+// ── Téléchargements en cours ─────────────────────────────────────────────────
+class _ActiveDownloadsSection extends StatelessWidget {
+  final List<OfflineDownloadProgress> tasks;
+  final void Function(String hash) onCancel;
+
+  const _ActiveDownloadsSection({
+    required this.tasks,
+    required this.onCancel,
+  });
+
+  @override
+  Widget build(BuildContext context) => Container(
+        margin: EdgeInsets.fromLTRB(16, 8, 16, 8),
+        padding: EdgeInsets.all(14),
+        decoration: BoxDecoration(
+          color: Sp.card,
+          borderRadius: BorderRadius.circular(18),
+          border: Border.all(color: Sp.white12),
+        ),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Row(children: [
+            Icon(Icons.downloading_rounded, color: Sp.g2, size: 17),
+            SizedBox(width: 8),
+            Text(
+              tasks.length > 1
+                  ? '${tasks.length} téléchargements en cours'
+                  : 'Téléchargement en cours',
+              style: TextStyle(
+                  color: Sp.white,
+                  fontSize: 13,
+                  fontWeight: FontWeight.w700),
+            ),
+          ]),
+          SizedBox(height: 10),
+          for (final task in tasks) ...[
+            _ActiveDownloadRow(task: task, onCancel: () => onCancel(task.hash)),
+            if (task != tasks.last) SizedBox(height: 10),
+          ],
+        ]),
+      );
+}
+
+class _ActiveDownloadRow extends StatelessWidget {
+  final OfflineDownloadProgress task;
+  final VoidCallback onCancel;
+
+  const _ActiveDownloadRow({required this.task, required this.onCancel});
+
+  String get _detail {
+    if (task.total > 0) {
+      final pct = (task.received / task.total * 100).clamp(0, 100).round();
+      return '$pct % · ${formatOfflineSize(task.received)} / '
+          '${formatOfflineSize(task.total)}';
+    }
+    if (task.received > 0) return formatOfflineSize(task.received);
+    return 'Préparation…';
+  }
+
+  @override
+  Widget build(BuildContext context) => Row(children: [
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(
+                task.title,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                    color: Sp.white,
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w600),
+              ),
+              SizedBox(height: 5),
+              ClipRRect(
+                borderRadius: BorderRadius.circular(4),
+                child: LinearProgressIndicator(
+                  value: task.fraction,
+                  minHeight: 4,
+                  backgroundColor: Sp.white12,
+                  valueColor: AlwaysStoppedAnimation<Color>(Sp.g2),
+                ),
+              ),
+              SizedBox(height: 4),
+              Text(
+                _detail,
+                style: TextStyle(color: Sp.white40, fontSize: 10.5),
+              ),
+            ],
+          ),
+        ),
+        SizedBox(width: 8),
+        IconButton(
+          onPressed: onCancel,
+          tooltip: 'Annuler',
+          visualDensity: VisualDensity.compact,
+          icon: Icon(Icons.close_rounded, color: Sp.white40, size: 18),
+        ),
+      ]);
 }
 
 // ── En-tête stockage ─────────────────────────────────────────────────────────

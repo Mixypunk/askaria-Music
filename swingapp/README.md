@@ -1,88 +1,80 @@
-# 🎵 SwingApp — Ton client Android pour Swing Music
+# Askaria Mobile (AskaSound)
 
-Application Flutter personnalisée pour streamer ta musique depuis ton serveur Swing Music.
+Application Android Flutter pour écouter sa bibliothèque musicale depuis un
+serveur **Askariserver**. Elle gère le streaming, le téléchargement hors ligne,
+la file d'attente, les playlists et la mise à jour automatique de l'APK.
 
----
+- Package : `com.mixypunk.askasound`
+- Serveur par défaut : `https://askaria-music.duckdns.org` (modifiable à la connexion)
+- Version : voir `pubspec.yaml` (`1.0.x+y`)
 
-## ✅ Fonctionnalités
+## Fonctionnalités
 
-- 🎵 Lecture / Pause / Skip
-- 📋 File d'attente (queue) réordonnée drag & drop
-- 💿 Albums avec pochettes
-- 🎤 Artistes
-- 📂 Playlists
-- 🔍 Recherche en temps réel
-- 📝 Paroles (lyrics)
-- 🔁 Répétition (off / all / one)
-- 🔀 Shuffle
-- 🌙 Thème sombre automatique (suit le système)
+- **Streaming** avec qualité adaptative (Wi-Fi / mobile / autre réseau).
+- **Téléchargement hors ligne** des titres et playlists :
+  - reprise automatique après coupure réseau (`Range` HTTP, fichier `.part` conservé) ;
+  - contrôle de l'espace disque libre avant téléchargement ;
+  - progression en temps réel et annulation depuis l'écran Hors-ligne ou le menu d'un titre ;
+  - un téléchargement partiel n'est jamais présenté comme terminé.
+- **Lecteur** : file d'attente réordonnable, aléatoire cohérent (Précédent revient au titre réellement joué), répétition, crossfade, égaliseur, paroles.
+- **Bibliothèque** : albums, artistes, playlists, recherche, statistiques d'écoute.
+- **Caches bornés** : JSON (50 Mo / 14 jours) et images (250 Mo / 800 fichiers, éviction LRU) ; les pochettes hors ligne sont épinglées et purgées à la déconnexion.
+- **Mise à jour automatique** de l'APK avec vérification SHA-256 de la release GitHub.
+- **Divers** : thème clair/sombre, appairage TV par code, widget, mode hors ligne explicite.
 
----
+## Architecture
 
-## 🚀 Installation
+```
+lib/
+  main.dart                 # thème, routes, bootstrap
+  models/                   # Song, Album, Artist, Playlist
+  providers/                # player, downloads, connexion, thème
+  screens/                  # écrans (onglets, lecteur, réglages…)
+  services/
+    api_service.dart        # façade HTTP + état de session
+    api/                    # extensions par domaine (music, playlists, media, offline…)
+    api_cache_service.dart  # cache JSON borné
+    update_service.dart     # auto-update APK + SHA-256
+  widgets/                  # composants partagés (artwork, tuiles, lecteur…)
+test/                       # tests unitaires (`flutter test`)
+analysis_options.yaml       # règles `flutter_lints` utilisées par la CI
+```
 
-### 1. Prérequis
-- [Flutter SDK](https://flutter.dev/docs/get-started/install) (version 3.0+)
-- Android Studio ou VS Code avec le plugin Flutter
-- Un téléphone Android ou émulateur
+Les fichiers `lib/services/api/*.dart` sont des `part` de `api_service.dart` :
+ils partagent les imports et l'état de session (`_baseUrl`, `_accessToken`).
 
-### 2. Build l'APK
+## Développement
+
+Prérequis : Flutter **3.29+**, Android SDK, un appareil ou émulateur.
 
 ```bash
-# Dans le dossier swingapp/
 flutter pub get
+flutter analyze --no-fatal-infos
+flutter test
+flutter run
+```
+
+Build release :
+
+```bash
 flutter build apk --release
 ```
 
-L'APK sera dans : `build/outputs/flutter-apk/app-release.apk`
+La signature release est fournie par la CI (secrets GitHub) ; en local, le build
+utilise la configuration Android par défaut.
 
-### 3. Installer sur ton téléphone
-```bash
-flutter install
-# ou transfère l'APK et installe manuellement
-```
+## Hors ligne — détails
 
----
+- Les fichiers audio vont dans `<documents>/offline/<hash>.<ext>`.
+- Les téléchargements en cours utilisent `<hash>.<ext>.part` : conservé pour la
+  reprise après coupure, supprimé sur annulation volontaire, purgé après 7 jours
+  sans reprise.
+- Les métadonnées (`<hash>.meta.json`) sont écrites de façon atomique.
+- Les pochettes nécessaires hors ligne sont mises en cache dans `offline_art/`
+  et ne sont pas évincées par le nettoyage du cache visuel.
 
-## 🌐 Exposer Swing Music sur Internet
+## Limites connues
 
-Pour accéder à ta musique hors de chez toi (depuis ton NAS/Raspberry Pi) :
-
-### Option A — Tailscale (plus simple, recommandée ✅)
-1. Installe [Tailscale](https://tailscale.com) sur ton NAS/Pi et ton téléphone
-2. Aucune configuration routeur nécessaire
-3. Utilise l'IP Tailscale dans l'app : `http://100.x.x.x:1970`
-
-### Option B — Port forwarding
-1. Dans ton routeur, redirige le **port 1970** vers l'IP locale de ton NAS/Pi
-2. Trouve ton IP publique sur [whatismyip.com](https://whatismyip.com)
-3. Utilise un **DDNS** gratuit (ex: [DuckDNS](https://duckdns.org)) pour avoir un nom de domaine fixe
-4. Utilise dans l'app : `http://ton-domaine.duckdns.org:1970`
-
-### Option C — Reverse proxy avec HTTPS (avancé)
-1. Installe Nginx ou Caddy sur ton Pi
-2. Configure un proxy vers `localhost:1970`
-3. Utilise Let's Encrypt pour le certificat SSL
-
----
-
-## ⚙️ Configuration dans l'app
-
-Au premier lancement, l'app te demande l'URL de ton serveur :
-
-- **Local (Wi-Fi)** : `http://192.168.1.100:1970`
-- **Via Tailscale** : `http://100.x.x.x:1970`
-- **Via DDNS** : `http://ton-domaine.duckdns.org:1970`
-- **Avec HTTPS** : `https://musique.ton-domaine.com`
-
----
-
-## 📦 Dépendances principales
-
-| Package | Rôle |
-|---|---|
-| `just_audio` | Lecteur audio |
-| `provider` | State management |
-| `cached_network_image` | Cache des pochettes |
-| `shared_preferences` | Sauvegarde des paramètres |
-| `http` | Appels à l'API Swing Music |
+- Le téléchargement ne continue pas si l'application est tuée (pas de service
+  Android de téléchargement en arrière-plan).
+- L'APK doit être publié via une release GitHub pour que l'auto-update le voie.
