@@ -65,10 +65,7 @@ extension PlayerMetadata on PlayerProvider {
     if (mounted) notify();
 
     final songHash = currentSong!.hash;
-    final result = await _api.getLyrics(
-      songHash,
-      filepath: currentSong!.filepath,
-    );
+    final result = await _api.getLyrics(songHash);
 
     if (result != null) {
       if (currentSong?.hash != songHash) return;

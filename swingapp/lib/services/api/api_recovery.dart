@@ -143,6 +143,8 @@ extension ApiRecovery on SwingApiService {
         token.toString(),
         (data['refreshtoken'] ?? data['refresh_token'])?.toString(),
       );
+      _onNewSession();
+      unawaited(_getStreamToken());
       return true;
     }
     if (r.statusCode == 429) {

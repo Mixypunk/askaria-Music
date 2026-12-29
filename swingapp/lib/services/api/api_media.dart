@@ -17,16 +17,12 @@ String _bitrateForQuality(String quality) {
 
 extension ApiMedia on SwingApiService {
   // ── LYRICS ─────────────────────────────────────────────────────────────
-  Future<Map<String, dynamic>?> getLyrics(String trackHash, {String? filepath}) async {
+  Future<Map<String, dynamic>?> getLyrics(String trackHash) async {
     try {
-      final response = await _client.post(
+      final response = await _authedPost(
         Uri.parse('$_baseUrl/lyrics'),
-        headers: _headers,
-        body: json.encode({
-          'trackhash': trackHash,
-          'filepath': filepath ?? '',
-        }),
-      ).timeout(const Duration(seconds: 10));
+        body: json.encode({'trackhash': trackHash}),
+      );
       if (response.statusCode != 200) return null;
       final data = json.decode(response.body);
       if (data['error'] != null) return null;
@@ -62,11 +58,7 @@ extension ApiMedia on SwingApiService {
       {String? filepath, String? quality}) {
     final effectiveQuality = quality ?? NetworkQualityService.instance.currentQuality;
     final bitrate = _bitrateForQuality(effectiveQuality);
-    final token = (_streamToken != null &&
-            _streamTokenExpiry != null &&
-            _streamTokenExpiry!.isAfter(DateTime.now()))
-        ? _streamToken
-        : null;
+    final token = _hasValidStreamToken ? _streamToken : null;
     final auth = (token == null || token.isEmpty) ? '' : '&token=$token';
     if (filepath != null && filepath.isNotEmpty) {
       final encoded = Uri.encodeComponent(filepath);
@@ -93,9 +85,8 @@ extension ApiMedia on SwingApiService {
 
   Future<String?> downloadDeezerTrack(String deezerId) async {
     try {
-      final response = await _client.post(
+      final response = await _authedPost(
         Uri.parse('$_baseUrl/downloader/deezer/$deezerId'),
-        headers: _headers,
       );
       if (response.statusCode == 200) {
         final data = json.decode(response.body);
@@ -126,11 +117,10 @@ extension ApiMedia on SwingApiService {
   // ── FAVOURITES ────────────────────────────────────────────────────────
   Future<bool> toggleFavourite(String trackHash) async {
     try {
-      final r = await _client.post(
+      final r = await _authedPost(
         Uri.parse('$_baseUrl/track/favourite'),
-        headers: _headers,
         body: json.encode({'trackhash': trackHash}),
-      ).timeout(const Duration(seconds: 10));
+      );
       return r.statusCode == 200;
     } catch (_) { return false; }
   }

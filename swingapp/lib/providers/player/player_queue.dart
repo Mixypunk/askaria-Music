@@ -135,7 +135,7 @@ extension PlayerQueueExt on PlayerProvider {
         // `_playlist.add` + `seek` ne fonctionnerait pas.
         await _rebuildPlaylist(startIndex: _currentIndex);
       } else {
-        await _playlist.add(_buildSource(song));
+        await _playlist.add(await _buildSourceAsync(song));
         await _player.seek(Duration.zero, index: _currentIndex);
       }
     } else {
@@ -174,7 +174,7 @@ extension PlayerQueueExt on PlayerProvider {
           image: song.image,
         );
         _queue[startIndex] = updatedSong;
-        await _playlist.insert(startIndex + 1, _buildSource(updatedSong));
+        await _playlist.insert(startIndex + 1, await _buildSourceAsync(updatedSong));
         await _player.seek(currentPos, index: startIndex + 1);
         await _playlist.removeAt(startIndex);
         notify();
@@ -285,7 +285,7 @@ extension PlayerQueueExt on PlayerProvider {
       _currentIndex = 0;
       await _rebuildPlaylist(startIndex: 0);
     } else if (_player.audioSource != null) {
-      await _playlist.add(_buildSource(song));
+      await _playlist.add(await _buildSourceAsync(song));
     }
     _queueVersion++;
     _persistQueue();
@@ -311,7 +311,7 @@ extension PlayerQueueExt on PlayerProvider {
     final insertAt = (_currentIndex + 1).clamp(0, _queue.length);
     _queue.insert(insertAt, song);
     if (_player.audioSource != null) {
-      await _playlist.insert(insertAt, _buildSource(song));
+      await _playlist.insert(insertAt, await _buildSourceAsync(song));
     }
     if (insertAt <= _currentIndex) _currentIndex++;
     _queueVersion++;

@@ -7,6 +7,30 @@ extension ApiOffline on SwingApiService {
   // ── TÉLÉCHARGEMENT OFFLINE ───────────────────────────────────────────────────
   String getDownloadUrl(String hash) => '$_baseUrl/download/$hash';
 
+  /// Télécharge via le jeton média dédié (en-tête Authorization, jamais en
+  /// query) avec un retry unique si le jeton a expiré (401). Ne retombe
+  /// jamais sur l'access token.
+  Future<http.StreamedResponse> _sendDownloadRequest(Uri uri, int existing) async {
+    Future<http.StreamedResponse> attempt() async {
+      final streamToken = await _getStreamToken();
+      final req = http.Request('GET', uri);
+      if (streamToken.isNotEmpty) {
+        req.headers['Authorization'] = 'Bearer $streamToken';
+      }
+      if (existing > 0) req.headers['Range'] = 'bytes=$existing-';
+      return _client.send(req);
+    }
+
+    var streamed = await attempt();
+    if (streamed.statusCode == 401) {
+      try { await streamed.stream.drain<void>(); } catch (_) {}
+      _invalidateStreamToken();
+      _streamTokenInFlight = null;
+      streamed = await attempt();
+    }
+    return streamed;
+  }
+
   Future<String?> downloadTrack(Song song, {
     void Function(int received, int total)? onProgress,
   }) async {
@@ -51,11 +75,7 @@ extension ApiOffline on SwingApiService {
       } catch (_) { existing = 0; }
 
       final uri = Uri.parse(getDownloadUrl(cleanHash));
-      final req  = http.Request('GET', uri);
-      req.headers['Authorization'] = 'Bearer $_accessToken';
-      if (existing > 0) req.headers['Range'] = 'bytes=$existing-';
-
-      final streamed = await _client.send(req);
+      final streamed = await _sendDownloadRequest(uri, existing);
 
       int total;
       bool resuming = false;
