@@ -1,49 +1,9 @@
 part of '../player_provider.dart';
 
 extension PlayerQueueExt on PlayerProvider {
-  AudioSource _buildSource(Song song) {
-    String? localPath = song.filepath;
-
-    if (localPath == null || !localPath.contains('/offline/')) {
-      final offlineDir = _api.offlineDirPath;
-      if (offlineDir != null) {
-        final extRaw = (song.filepath ?? '').split('.').last.toLowerCase();
-        final ext = (extRaw.isNotEmpty && extRaw.length <= 4 && extRaw != song.filepath) ? extRaw : 'mp3';
-        final safeHash = song.hash.replaceAll(RegExp(r'[^a-zA-Z0-9_-]'), '');
-        final possibleLocalPath = '$offlineDir/$safeHash.$ext';
-        if (File(possibleLocalPath).existsSync()) {
-          localPath = possibleLocalPath;
-        }
-      }
-    }
-
-    final isLocal = localPath != null && localPath.contains('/offline/');
-    final isDeezerPreview = song.hash.startsWith('dz_');
-
-    final uri = isLocal
-        ? Uri.file(localPath)
-        : isDeezerPreview
-            ? Uri.parse(song.filepath ?? '')
-            : Uri.parse(_api.getStreamUrl(song.hash, filepath: song.filepath));
-
-    final headers = (isLocal || isDeezerPreview) ? null : _api.authHeaders;
-
-    return AudioSource.uri(
-      uri,
-      headers: headers,
-      tag: MediaItem(
-        id:     song.hash,
-        title:  song.title,
-        artist: song.artist,
-        album:  song.album,
-        artUri: Uri.parse(_api.getArtworkUrl(song.image ?? song.hash)),
-      ),
-    );
-  }
-
-  /// Version async de _buildSource — obtient un stream token frais via await.
+  /// Construit la source audio en obtenant un stream token frais via await.
   /// À utiliser dans _restoreQueue et _rebuildPlaylist pour éviter le bug
-  /// où le stream token (durée 13 min) est expiré après un redémarrage ou
+  /// où le stream token (durée 15 min) est expiré après un redémarrage ou
   /// après 1h d'inactivité.
   Future<AudioSource> _buildSourceAsync(Song song) async {
     String? localPath = song.filepath;
