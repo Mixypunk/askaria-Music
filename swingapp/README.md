@@ -17,7 +17,7 @@ la file d'attente, les playlists et la mise à jour automatique de l'APK.
   - progression en temps réel et annulation depuis l'écran Hors-ligne ou le menu d'un titre ;
   - un téléchargement partiel n'est jamais présenté comme terminé.
 - **Lecteur** : file d'attente réordonnable, aléatoire cohérent (Précédent revient au titre réellement joué), répétition, crossfade, égaliseur, paroles.
-- **Askaria Connect** : contrôle d'un PC ou d'une TV sur le réseau local ; quand un appareil est connecté, le lecteur et le mini-player affichent le titre, la pochette, la progression et l'état de lecture réels de l'appareil piloté (retour automatique au lecteur local à la déconnexion).
+- **Askaria Connect** : contrôle d'un PC ou d'une TV sur le réseau local ; quand un appareil est connecté, le lecteur et le mini-player affichent le titre, la pochette, la progression et l'état de lecture réels de l'appareil piloté, et les paroles du morceau distant sont chargées et synchronisées (retour automatique au lecteur local à la déconnexion).
 - **Bibliothèque** : albums, artistes, playlists, recherche, statistiques d'écoute.
 - **Caches bornés** : JSON (50 Mo / 14 jours) et images (250 Mo / 800 fichiers, éviction LRU) ; les pochettes hors ligne sont épinglées et purgées à la déconnexion.
 - **Mise à jour automatique** de l'APK avec vérification SHA-256 de la release GitHub.

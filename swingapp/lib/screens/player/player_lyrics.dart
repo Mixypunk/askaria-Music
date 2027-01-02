@@ -2,8 +2,13 @@ part of '../player_screen.dart';
 
 class _LyricsPage extends StatefulWidget {
   final PlayerProvider player;
+  final ConnectControllerProvider? connect;
   final Color accent;
-  const _LyricsPage({required this.player, required this.accent});
+  const _LyricsPage({
+    required this.player,
+    this.connect,
+    required this.accent,
+  });
   @override
   State<_LyricsPage> createState() => _LyricsPageState();
 }
@@ -13,6 +18,23 @@ class _LyricsPageState extends State<_LyricsPage> {
   int _line = 0;
   // Une clé par ligne pour mesurer la position réelle dans la liste
   final Map<int, GlobalKey> _keys = {};
+
+  bool get _isRemote => widget.connect != null;
+  bool get _lyricsLoading => _isRemote
+      ? widget.connect!.lyricsLoading
+      : widget.player.lyricsLoading;
+  bool get _lyricsSynced => _isRemote
+      ? widget.connect!.lyricsSynced
+      : widget.player.lyricsSynced;
+  List<Map<String, dynamic>>? get _syncedLines => _isRemote
+      ? widget.connect!.syncedLines
+      : widget.player.syncedLines;
+  List<String>? get _unsyncedLines => _isRemote
+      ? widget.connect!.unsyncedLines
+      : widget.player.unsyncedLines;
+  Duration get _position => _isRemote
+      ? widget.connect!.position
+      : widget.player.position;
 
   GlobalKey _keyFor(int i) {
     _keys[i] ??= GlobalKey();
@@ -54,12 +76,14 @@ class _LyricsPageState extends State<_LyricsPage> {
   /// Calcule la ligne active — appelé uniquement par le listener, PAS dans build().
   void _sync() {
     if (!mounted) return;
-    final lines = widget.player.syncedLines;
+    final lines = _syncedLines;
     if (lines == null || lines.isEmpty) return;
-    final pos = widget.player.position.inMilliseconds;
+    final pos = _position.inMilliseconds;
     int idx = 0;
     for (int i = 0; i < lines.length; i++) {
-      if (lines[i]['time'] <= pos) idx = i;
+      final rawTime = lines[i]['time'];
+      final time = rawTime is num ? rawTime.toInt() : 0;
+      if (time <= pos) idx = i;
     }
     if (idx != _line) {
       setState(() => _line = idx);
@@ -67,46 +91,54 @@ class _LyricsPageState extends State<_LyricsPage> {
     }
   }
 
-  void _onPlayerUpdate() => _sync();
+  void _onSourceUpdate() => _sync();
 
   @override
   void initState() {
     super.initState();
     // Listener — déclenché par le provider (déjà throttled à 500ms dans positionStream)
-    widget.player.addListener(_onPlayerUpdate);
+    // ou par l'état distant Askaria Connect (state_update diffusé ~1x/s).
+    widget.player.addListener(_onSourceUpdate);
+    widget.connect?.addListener(_onSourceUpdate);
+    WidgetsBinding.instance.addPostFrameCallback((_) => _sync());
   }
 
   @override
   void didUpdateWidget(_LyricsPage old) {
     super.didUpdateWidget(old);
     if (old.player != widget.player) {
-      old.player.removeListener(_onPlayerUpdate);
-      widget.player.addListener(_onPlayerUpdate);
+      old.player.removeListener(_onSourceUpdate);
+      widget.player.addListener(_onSourceUpdate);
     }
-    if (old.player.currentSong?.hash != widget.player.currentSong?.hash) {
+    if (old.connect != widget.connect) {
+      old.connect?.removeListener(_onSourceUpdate);
+      widget.connect?.addListener(_onSourceUpdate);
+    }
+    if (old.player.currentSong?.hash != widget.player.currentSong?.hash ||
+        old.connect?.currentSong?.hash != widget.connect?.currentSong?.hash) {
       _line = 0;
     }
   }
 
   @override
   Widget build(BuildContext ctx) {
-    final p = widget.player;
     final accent = widget.accent;
 
-    if (p.lyricsLoading) return Center(
+    if (_lyricsLoading) return Center(
       child: CircularProgressIndicator(color: accent, strokeWidth: 2));
 
-    if (p.lyricsSynced && p.syncedLines != null && p.syncedLines!.isNotEmpty) {
+    final lines = _syncedLines;
+    if (_lyricsSynced && lines != null && lines.isNotEmpty) {
       // _sync() N'EST PLUS appelé ici — listener dans initState gère ça
       return ListView.builder(
         controller: _scroll,
         // Padding haut/bas = moitié écran pour que la 1ère et dernière ligne
         // puissent aussi être centrées
         padding: const EdgeInsets.symmetric(horizontal: 28, vertical: 300),
-        itemCount: p.syncedLines!.length,
+        itemCount: lines.length,
         itemBuilder: (ctx, i) {
           final active = i == _line;
-          final text = p.syncedLines![i]['text'] as String;
+          final text = lines[i]['text'] as String;
           if (text.trim().isEmpty) return const SizedBox(height: 20);
           return Padding(
             key: _keyFor(i),
@@ -124,11 +156,12 @@ class _LyricsPageState extends State<_LyricsPage> {
         },
       );
     }
-    if (p.unsyncedLines != null && p.unsyncedLines!.isNotEmpty) {
+    final unsynced = _unsyncedLines;
+    if (unsynced != null && unsynced.isNotEmpty) {
       return SingleChildScrollView(
         controller: _scroll,
         padding: const EdgeInsets.fromLTRB(28, 60, 28, 28),
-        child: Text(p.unsyncedLines!.join('\n'),
+        child: Text(unsynced.join('\n'),
           style: const TextStyle(color: Colors.white70, fontSize: 16, height: 2.0),
           textAlign: TextAlign.left));
     }
@@ -142,7 +175,8 @@ class _LyricsPageState extends State<_LyricsPage> {
 
   @override
   void dispose() {
-    widget.player.removeListener(_onPlayerUpdate);
+    widget.player.removeListener(_onSourceUpdate);
+    widget.connect?.removeListener(_onSourceUpdate);
     _scroll.dispose();
     super.dispose();
   }
@@ -151,9 +185,15 @@ class _LyricsPageState extends State<_LyricsPage> {
 // ── Share button helper ───────────────────────────────────────────────────────
 class _LyricsOverlay extends StatelessWidget {
   final PlayerProvider player;
+  final ConnectControllerProvider? connect;
   final song;
   final Color accent;
-  const _LyricsOverlay({required this.player, required this.song, required this.accent});
+  const _LyricsOverlay({
+    required this.player,
+    this.connect,
+    required this.song,
+    required this.accent,
+  });
 
   @override
   Widget build(BuildContext context) {
@@ -201,14 +241,15 @@ class _LyricsOverlay extends StatelessWidget {
           ),
           Divider(color: Colors.white.withValues(alpha: 0.08), height: 1),
           // Paroles
-          Expanded(child: ChangeNotifierProvider.value(
-            value: player,
-            child: Consumer<PlayerProvider>(
-              builder: (ctx, p, _) => _LyricsPage(player: p, accent: accent)),
+          Expanded(child: Consumer2<PlayerProvider, ConnectControllerProvider>(
+            builder: (ctx, p, c, _) => _LyricsPage(
+              player: p,
+              connect: connect == null ? null : c,
+              accent: accent,
+            ),
           )),
         ]),
       ),
     );
   }
 }
-

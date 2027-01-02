@@ -125,24 +125,27 @@ class _PlayerScreenState extends State<PlayerScreen>
 
   void _openLyricsSheet() {
     final connect = context.read<ConnectControllerProvider>();
-    if (connect.isConnected) {
-      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
-        content: Text('Paroles indisponibles en contrôle à distance'),
-        duration: Duration(seconds: 2),
-        behavior: SnackBarBehavior.floating,
-      ));
-      return;
-    }
     final player = context.read<PlayerProvider>();
-    final song   = player.currentSong;
+    final remote = connect.isConnected;
+    final song = remote ? connect.currentSong : player.currentSong;
     if (song == null) return;
+    final imageKey = song.image ?? song.hash;
+    final remoteColors =
+        _remoteColorsHash == imageKey ? _remoteColors : null;
+    final colors = remote
+        ? (remoteColors ??
+            (player.currentSong?.hash == song.hash
+                ? player.dynamicColors
+                : DynamicColors.fallback()))
+        : player.dynamicColors;
     Navigator.push(context, PageRouteBuilder(
       opaque: false,
       barrierColor: Colors.black54,
       pageBuilder: (_, a, __) => _LyricsOverlay(
         player: player,
+        connect: remote ? connect : null,
         song: song,
-        accent: player.dynamicColors.accent,
+        accent: colors.accent,
       ),
       transitionsBuilder: (_, a, __, child) => SlideTransition(
         position: Tween(begin: Offset(0, 1), end: Offset.zero)
@@ -293,9 +296,12 @@ class _PlayerScreenState extends State<PlayerScreen>
                             size: 32, color: Colors.white),
                       ),
                       Expanded(child: Column(children: [
-                        // Selector ciblé sur page + hasLyrics + lyricsLoading
-                        Selector<PlayerProvider, (bool, bool)>(
-                          selector: (_, p) => (p.hasLyrics, p.lyricsLoading),
+                        // Selector ciblé sur les paroles de la source active
+                        Selector2<PlayerProvider, ConnectControllerProvider,
+                            (bool, bool)>(
+                          selector: (_, p, c) => c.isConnected
+                              ? (c.hasLyrics, c.lyricsLoading)
+                              : (p.hasLyrics, p.lyricsLoading),
                           builder: (_, data, __) {
                             final hasL = data.$1;
                             final loadL = data.$2;
@@ -323,8 +329,11 @@ class _PlayerScreenState extends State<PlayerScreen>
                         ),
                       ])),
                       // Indicateur de page
-                      Selector<PlayerProvider, (bool, bool)>(
-                        selector: (_, p) => (p.hasLyrics, p.lyricsLoading),
+                      Selector2<PlayerProvider, ConnectControllerProvider,
+                          (bool, bool)>(
+                        selector: (_, p, c) => c.isConnected
+                            ? (c.hasLyrics, c.lyricsLoading)
+                            : (p.hasLyrics, p.lyricsLoading),
                         builder: (_, data, __) => _PageDots(
                           current: _page,
                           accent: accent,
@@ -334,8 +343,11 @@ class _PlayerScreenState extends State<PlayerScreen>
                   ),
 
                   // PageView dynamique
-                  Expanded(child: Selector<PlayerProvider, (bool, bool)>(
-                    selector: (_, p) => (p.hasLyrics, p.lyricsLoading),
+                  Expanded(child: Selector2<PlayerProvider,
+                      ConnectControllerProvider, (bool, bool)>(
+                    selector: (_, p, c) => c.isConnected
+                        ? (c.hasLyrics, c.lyricsLoading)
+                        : (p.hasLyrics, p.lyricsLoading),
                     builder: (_, data, __) => PageView(
                       controller: _pageController,
                       onPageChanged: (p) => setState(() => _page = p),
@@ -345,17 +357,16 @@ class _PlayerScreenState extends State<PlayerScreen>
                           player: player,
                           song: song,
                           accent: accent,
-                          connected: connected,
+                          hasLyrics: data.$1,
                           onLyricsTap: _openLyricsSheet,
                         ),
                         // ── Page 1 : Paroles (seulement si dispo) ──────────
                         if (data.$1 || data.$2)
-                          connected
-                              ? const _RemoteUnavailablePage(
-                                  icon: Icons.lyrics_outlined,
-                                  message: 'Paroles indisponibles en contrôle à distance',
-                                )
-                              : _LyricsPage(player: player, accent: accent),
+                          _LyricsPage(
+                            player: player,
+                            connect: connected ? connect : null,
+                            accent: accent,
+                          ),
                         // ── Page 2 : File d'attente ────────────────────────
                         connected
                             ? const _RemoteUnavailablePage(

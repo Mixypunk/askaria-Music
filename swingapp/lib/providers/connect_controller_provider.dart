@@ -4,6 +4,7 @@ import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import 'package:nsd/nsd.dart' as nsd;
 import '../models/song.dart';
+import '../services/api_service.dart';
 
 class AskariaDevice {
   final nsd.Service nsdService;
@@ -44,6 +45,18 @@ class ConnectControllerProvider extends ChangeNotifier {
   Duration _duration = Duration.zero;
   Song? _currentSong;
 
+  final SwingApiService _api = SwingApiService();
+  bool _disposed = false;
+
+  // Paroles du morceau joué sur l'appareil distant (récupérées par hash).
+  String? _lyrics;
+  bool _lyricsLoading = false;
+  bool _lyricsSynced = false;
+  List<Map<String, dynamic>>? _syncedLines;
+  List<String>? _unsyncedLines;
+  String? _lyricsSongHash;
+  int _lyricsRequestId = 0;
+
   // Getters
   List<AskariaDevice> get devices => _devices;
   bool get isScanning => _isScanning;
@@ -55,17 +68,30 @@ class ConnectControllerProvider extends ChangeNotifier {
   Duration get position => _position;
   Duration get duration => _duration;
   Song? get currentSong => _currentSong;
+  String? get lyrics => _lyrics;
+  bool get lyricsLoading => _lyricsLoading;
+  bool get lyricsSynced => _lyricsSynced;
+  List<Map<String, dynamic>>? get syncedLines => _syncedLines;
+  List<String>? get unsyncedLines => _unsyncedLines;
+  bool get hasLyrics =>
+      !_lyricsLoading &&
+      ((_syncedLines != null && _syncedLines!.isNotEmpty) ||
+          (_unsyncedLines != null && _unsyncedLines!.isNotEmpty));
   double get progress {
     final total = _duration.inMilliseconds;
     if (total <= 0) return 0.0;
     return (_position.inMilliseconds / total).clamp(0.0, 1.0);
   }
 
+  void _notify() {
+    if (!_disposed) notifyListeners();
+  }
+
   Future<void> startDiscovery() async {
     if (_isScanning) return;
     _isScanning = true;
     _devices.clear();
-    notifyListeners();
+    _notify();
 
     try {
       _discovery = await nsd.startDiscovery('_askaria._tcp');
@@ -81,12 +107,12 @@ class ConnectControllerProvider extends ChangeNotifier {
             ));
           }
         }
-        notifyListeners();
+        _notify();
       });
     } catch (e) {
       debugPrint('[ConnectController] Discovery error: $e');
       _isScanning = false;
-      notifyListeners();
+      _notify();
     }
   }
 
@@ -96,7 +122,7 @@ class ConnectControllerProvider extends ChangeNotifier {
       _discovery = null;
     }
     _isScanning = false;
-    notifyListeners();
+    _notify();
   }
 
   Future<void> connectTo(AskariaDevice device) async {
@@ -114,7 +140,7 @@ class ConnectControllerProvider extends ChangeNotifier {
         onError: (e) => disconnect(),
       );
       
-      notifyListeners();
+      _notify();
     } catch (e) {
       debugPrint('[ConnectController] Connection failed: $e');
       await disconnect();
@@ -131,7 +157,8 @@ class ConnectControllerProvider extends ChangeNotifier {
     _position = Duration.zero;
     _duration = Duration.zero;
     _currentSong = null;
-    notifyListeners();
+    _resetLyrics();
+    _notify();
   }
 
   void _handleMessage(dynamic message) {
@@ -161,12 +188,102 @@ class ConnectControllerProvider extends ChangeNotifier {
             durationMs = _currentSong!.duration * 1000;
           }
           _duration = Duration(milliseconds: durationMs);
-          notifyListeners();
+          _syncLyrics(_currentSong);
+          _notify();
         }
       } catch (e) {
         debugPrint('[ConnectController] Parse error: $e');
       }
     }
+  }
+
+  // ── Paroles du morceau distant ─────────────────────────────────────────
+  void _resetLyrics() {
+    _lyricsRequestId++;
+    _lyricsSongHash = null;
+    _lyrics = null;
+    _lyricsLoading = false;
+    _lyricsSynced = false;
+    _syncedLines = null;
+    _unsyncedLines = null;
+  }
+
+  void _syncLyrics(Song? song) {
+    final hash = song?.hash ?? '';
+    if (hash.isEmpty) {
+      if (_lyricsSongHash != null ||
+          _lyrics != null ||
+          _lyricsLoading ||
+          _syncedLines != null ||
+          _unsyncedLines != null) {
+        _resetLyrics();
+      }
+      return;
+    }
+    if (hash == _lyricsSongHash) return;
+
+    _lyricsSongHash = hash;
+    final requestId = ++_lyricsRequestId;
+    _lyrics = null;
+    _lyricsSynced = false;
+    _syncedLines = null;
+    _unsyncedLines = null;
+    _lyricsLoading = true;
+    unawaited(_loadLyrics(hash, requestId));
+  }
+
+  Future<void> _loadLyrics(String songHash, int requestId) async {
+    Map<String, dynamic>? result;
+    try {
+      result = await _api.getLyrics(songHash);
+    } catch (_) {
+      result = null;
+    }
+    if (_disposed ||
+        requestId != _lyricsRequestId ||
+        _currentSong?.hash != songHash) {
+      return;
+    }
+
+    if (result != null) {
+      final raw = result['lyrics'];
+      if (raw is List) {
+        if (result['synced'] == true) {
+          final lines = <Map<String, dynamic>>[];
+          for (final entry in raw) {
+            if (entry is Map) {
+              final time = entry['time'];
+              if (time is num) {
+                lines.add({
+                  'time': time.toInt(),
+                  'text': (entry['text'] ?? '').toString(),
+                });
+              }
+            }
+          }
+          lines.sort((a, b) =>
+              (a['time'] as int).compareTo(b['time'] as int));
+          if (lines.isNotEmpty) {
+            _lyricsSynced = true;
+            _syncedLines = lines;
+            _lyrics = 'synced';
+          }
+        } else {
+          final lines = raw.map((e) => e.toString()).toList();
+          if (lines.isNotEmpty) {
+            _unsyncedLines = lines;
+            _lyrics = lines.join('\n');
+          }
+        }
+      } else if (raw is String && raw.trim().isNotEmpty) {
+        final lines = raw.split('\n');
+        _unsyncedLines = lines;
+        _lyrics = raw;
+      }
+    }
+
+    _lyricsLoading = false;
+    _notify();
   }
 
   void _sendCommand(String action, [Map<String, dynamic>? extraParams]) {
@@ -214,6 +331,8 @@ class ConnectControllerProvider extends ChangeNotifier {
 
   @override
   void dispose() {
+    _disposed = true;
+    _lyricsRequestId++;
     stopDiscovery();
     disconnect();
     super.dispose();

@@ -4,11 +4,11 @@ class _PlayerPage extends StatelessWidget {
   final PlayerProvider player;
   final song;
   final Color accent;
-  final bool connected;
+  final bool hasLyrics;
   final VoidCallback onLyricsTap;
   const _PlayerPage({
     required this.player, required this.song,
-    required this.accent, required this.connected,
+    required this.accent, required this.hasLyrics,
     required this.onLyricsTap});
 
   String _fmt(Duration d) =>
@@ -480,7 +480,7 @@ class _PlayerPage extends StatelessWidget {
         const SizedBox(height: 6),
 
         // Hint "Voir les paroles" — visible seulement si paroles disponibles
-        if (!connected && player.hasLyrics)
+        if (hasLyrics)
           GestureDetector(
             onTap: onLyricsTap,
             child: Row(mainAxisAlignment: MainAxisAlignment.center, children: [
