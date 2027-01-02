@@ -48,12 +48,18 @@ class ConnectControllerProvider extends ChangeNotifier {
   List<AskariaDevice> get devices => _devices;
   bool get isScanning => _isScanning;
   AskariaDevice? get connectedDevice => _connectedDevice;
+  String? get connectedDeviceName => _connectedDevice?.name;
   bool get isConnected => _socket != null && _socket!.readyState == WebSocket.open;
   
   bool get isPlaying => _isPlaying;
   Duration get position => _position;
   Duration get duration => _duration;
   Song? get currentSong => _currentSong;
+  double get progress {
+    final total = _duration.inMilliseconds;
+    if (total <= 0) return 0.0;
+    return (_position.inMilliseconds / total).clamp(0.0, 1.0);
+  }
 
   Future<void> startDiscovery() async {
     if (_isScanning) return;
@@ -132,17 +138,29 @@ class ConnectControllerProvider extends ChangeNotifier {
     if (message is String) {
       try {
         final data = json.decode(message);
-        if (data['type'] == 'state_update') {
-          _isPlaying = data['is_playing'] ?? false;
-          _position = Duration(milliseconds: data['position_ms'] ?? 0);
-          _duration = Duration(milliseconds: data['duration_ms'] ?? 0);
-          
+        if (data is Map<String, dynamic> && data['type'] == 'state_update') {
+          _isPlaying = data['is_playing'] == true;
+          final rawPosition = data['position_ms'];
+          final positionMs = rawPosition is num
+              ? rawPosition.toInt().clamp(0, 86400000).toInt()
+              : 0;
+          _position = Duration(milliseconds: positionMs);
+
           final songData = data['song'];
-          if (songData != null) {
+          if (songData is Map<String, dynamic>) {
             _currentSong = Song.fromJson(songData);
           } else {
             _currentSong = null;
           }
+
+          final rawDuration = data['duration_ms'];
+          var durationMs = rawDuration is num
+              ? rawDuration.toInt().clamp(0, 86400000).toInt()
+              : 0;
+          if (durationMs <= 0 && _currentSong != null) {
+            durationMs = _currentSong!.duration * 1000;
+          }
+          _duration = Duration(milliseconds: durationMs);
           notifyListeners();
         }
       } catch (e) {
@@ -172,6 +190,7 @@ class ConnectControllerProvider extends ChangeNotifier {
         'title': song.title,
         'artist': song.artist,
         'album': song.album,
+        'duration': song.duration,
         'image': song.image,
       }
     });

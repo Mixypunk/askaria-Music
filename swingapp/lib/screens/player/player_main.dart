@@ -21,6 +21,8 @@ class _PlayerScreenState extends State<PlayerScreen>
   // Fond flouté
   Uint8List? _bgImage;
   String? _bgHash;
+  DynamicColors? _remoteColors;
+  String? _remoteColorsHash;
 
   // Guard pour ne déclencher _loadBg/_animateTo qu'au vrai changement de chanson
   String? _lastSongHash;
@@ -38,14 +40,27 @@ class _PlayerScreenState extends State<PlayerScreen>
     super.didChangeDependencies();
     // Lire une seule fois — pas de rebuild déclenché par ce read
     final player = context.read<PlayerProvider>();
-    final song = player.currentSong;
+    final connect = context.read<ConnectControllerProvider>();
+    final song = connect.isConnected ? connect.currentSong : player.currentSong;
     if (song == null) return;
     final hash = song.image ?? song.hash;
     // Ne déclencher que si la chanson a vraiment changé
     if (hash == _lastSongHash) return;
     _lastSongHash = hash;
     _loadBg(hash);
-    _animateTo(player.dynamicColors.accent);
+    _animateTo(_accentFor(player, connect, song, hash));
+  }
+
+  Color _accentFor(PlayerProvider player, ConnectControllerProvider connect,
+      dynamic song, String imageKey) {
+    if (!connect.isConnected) return player.dynamicColors.accent;
+    if (_remoteColorsHash == imageKey && _remoteColors != null) {
+      return _remoteColors!.accent;
+    }
+    if (player.currentSong?.hash == song.hash) {
+      return player.dynamicColors.accent;
+    }
+    return DynamicColors.fallback().accent;
   }
 
   @override
@@ -58,12 +73,18 @@ class _PlayerScreenState extends State<PlayerScreen>
   Future<void> _loadBg(String imageField) async {
     if (_bgHash == imageField) return;
     _bgHash = imageField;
+    if (_remoteColors != null && mounted) {
+      setState(() {
+        _remoteColors = null;
+        _remoteColorsHash = null;
+      });
+    }
     // Réutiliser le cache artCache (déjà téléchargé par ArtworkWidget ou _fetchColors)
     final api = SwingApiService();
     final url = api.getThumbnailUrl(imageField);
     final cached = artCache.getSync(url);
     if (cached != null) {
-      if (mounted) setState(() => _bgImage = cached);
+      _applyBgBytes(imageField, cached);
       return;
     }
     // Fallback : télécharger seulement si pas en cache
@@ -72,11 +93,27 @@ class _PlayerScreenState extends State<PlayerScreen>
         Uri.parse(url),
         headers: api.authHeaders,
       ).timeout(Duration(seconds: 6));
-      if (r.statusCode == 200 && mounted) {
+      if (r.statusCode == 200 && r.bodyBytes.isNotEmpty) {
         artCache.put(url, r.bodyBytes);
-        setState(() => _bgImage = r.bodyBytes);
+        if (mounted && _bgHash == imageField) {
+          _applyBgBytes(imageField, r.bodyBytes);
+        }
       }
     } catch (e) { debugPrint('player screen sheet error: $e'); }
+  }
+
+  Future<void> _applyBgBytes(String imageField, Uint8List bytes) async {
+    if (!mounted || _bgHash != imageField) return;
+    setState(() => _bgImage = bytes);
+    try {
+      // Couleurs dynamiques de la pochette distante (cache partagé).
+      final colors = await ColorService.fromBytes(imageField, bytes);
+      if (!mounted || _bgHash != imageField) return;
+      setState(() {
+        _remoteColors = colors;
+        _remoteColorsHash = imageField;
+      });
+    } catch (_) {}
   }
 
   void _animateTo(Color newAccent) {
@@ -87,6 +124,15 @@ class _PlayerScreenState extends State<PlayerScreen>
   }
 
   void _openLyricsSheet() {
+    final connect = context.read<ConnectControllerProvider>();
+    if (connect.isConnected) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+        content: Text('Paroles indisponibles en contrôle à distance'),
+        duration: Duration(seconds: 2),
+        behavior: SnackBarBehavior.floating,
+      ));
+      return;
+    }
     final player = context.read<PlayerProvider>();
     final song   = player.currentSong;
     if (song == null) return;
@@ -111,22 +157,61 @@ class _PlayerScreenState extends State<PlayerScreen>
 
   @override
   Widget build(BuildContext context) {
-    // Selector sur hash ET couleur accent :
-    // - rebuild si la chanson change
-    // - rebuild si les couleurs dynamiques arrivent (après _fetchColors() async)
-    return Selector<PlayerProvider, (String?, Color)>(
-      selector: (_, p) => (p.currentSong?.hash, p.dynamicColors.accent),
+    // Selector2 sur l'identité de la chanson affichée et la couleur accent :
+    // - en mode Connect, la source est l'appareil piloté (TV ou PC)
+    // - rebuild si la chanson change ou si les couleurs arrivent
+    return Selector2<PlayerProvider, ConnectControllerProvider,
+        (bool, String?, String?, Color)>(
+      selector: (_, p, c) => (
+        c.isConnected,
+        p.currentSong?.hash,
+        c.isConnected ? c.currentSong?.hash : null,
+        p.dynamicColors.accent,
+      ),
       builder: (ctx, data, _) {
-        final hash = data.$1;
-        if (hash == null) return Scaffold(
-          backgroundColor: Sp.bg,
-          body: Center(child: Text('Aucune musique',
-              style: TextStyle(color: Colors.white))));
+        final connected = data.$1;
+        final player = context.read<PlayerProvider>();
+        final connect = context.read<ConnectControllerProvider>();
+        final song = connected ? connect.currentSong : player.currentSong;
+        final deviceName = connect.connectedDeviceName;
+        if (song == null) {
+          final message = connected
+              ? 'Aucune lecture en cours sur ${deviceName ?? "l'appareil"}'
+              : 'Aucune musique';
+          return Scaffold(
+            backgroundColor: Sp.bg,
+            body: Center(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(
+                    connected
+                        ? Icons.cast_connected_rounded
+                        : Icons.music_off_rounded,
+                    color: Colors.white38,
+                    size: 44,
+                  ),
+                  const SizedBox(height: 12),
+                  Text(message,
+                      style: const TextStyle(color: Colors.white),
+                      textAlign: TextAlign.center),
+                ],
+              ),
+            ),
+          );
+        }
 
         // Lecture non-réactive (ne déclenche pas de rebuild)
-        final player = context.read<PlayerProvider>();
-        final song = player.currentSong!;
         final dc = player.dynamicColors;
+        final imageKey = song.image ?? song.hash;
+        final remoteColors =
+            _remoteColorsHash == imageKey ? _remoteColors : null;
+        final colors = connected
+            ? (remoteColors ??
+                (player.currentSong?.hash == song.hash
+                    ? dc
+                    : DynamicColors.fallback()))
+            : dc;
 
         // Déclencher _loadBg/_animateTo si la chanson vient de changer
         // (didChangeDependencies ne suffit pas si le provider notifie après build)
@@ -138,8 +223,8 @@ class _PlayerScreenState extends State<PlayerScreen>
             _loadBg(newHash);
           }
           // Toujours animer vers la couleur la plus récente
-          // (au cas où _fetchColors() a fini après le dernier build)
-          _animateTo(dc.accent);
+          // (au cas où les couleurs distantes arrivent après le build)
+          _animateTo(colors.accent);
         });
 
         return AnimatedBuilder(
@@ -149,7 +234,7 @@ class _PlayerScreenState extends State<PlayerScreen>
             final accent = Color.lerp(_prevAccent, _currAccent, t) ?? _currAccent;
             final dark = Color.lerp(
               HSLColor.fromColor(_prevAccent).withLightness(0.15).toColor(),
-              dc.accentDark, t) ?? dc.accentDark;
+              colors.accentDark, t) ?? colors.accentDark;
 
             return Scaffold(
               backgroundColor: Sp.bg,
@@ -182,9 +267,19 @@ class _PlayerScreenState extends State<PlayerScreen>
                   onHorizontalDragEnd: (d) {
                     if (_page != 0) return;
                     final v = d.primaryVelocity ?? 0;
-                    final p = context.read<PlayerProvider>();
-                    if (v < -600) p.next();
-                    else if (v > 600) p.previous();
+                    if (v < -600) {
+                      if (connect.isConnected) {
+                        connect.next();
+                      } else {
+                        player.next();
+                      }
+                    } else if (v > 600) {
+                      if (connect.isConnected) {
+                        connect.previous();
+                      } else {
+                        player.previous();
+                      }
+                    }
                   },
                   child: SafeArea(child: Column(children: [
 
@@ -204,12 +299,19 @@ class _PlayerScreenState extends State<PlayerScreen>
                           builder: (_, data, __) {
                             final hasL = data.$1;
                             final loadL = data.$2;
-                            return Column(children: [
-                              Text(
-                                _page == 0 ? 'EN LECTURE'
+                            final label = _page == 0
+                                ? (connected
+                                    ? 'LECTURE SUR ${(deviceName ?? 'APPAREIL').toUpperCase()}'
+                                    : 'EN LECTURE')
                                 : (hasL || loadL) && _page == 1
                                     ? 'PAROLES'
-                                    : 'FILE D\'ATTENTE',
+                                    : "FILE D'ATTENTE";
+                            return Column(children: [
+                              Text(
+                                label,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                textAlign: TextAlign.center,
                                 style: TextStyle(color: Colors.white70, fontSize: 10,
                                     letterSpacing: 1.5, fontWeight: FontWeight.w600)),
                               SizedBox(height: 2),
@@ -243,13 +345,24 @@ class _PlayerScreenState extends State<PlayerScreen>
                           player: player,
                           song: song,
                           accent: accent,
+                          connected: connected,
                           onLyricsTap: _openLyricsSheet,
                         ),
                         // ── Page 1 : Paroles (seulement si dispo) ──────────
                         if (data.$1 || data.$2)
-                          _LyricsPage(player: player, accent: accent),
+                          connected
+                              ? const _RemoteUnavailablePage(
+                                  icon: Icons.lyrics_outlined,
+                                  message: 'Paroles indisponibles en contrôle à distance',
+                                )
+                              : _LyricsPage(player: player, accent: accent),
                         // ── Page 2 : File d'attente ────────────────────────
-                        _QueuePage(player: player, accent: accent),
+                        connected
+                            ? const _RemoteUnavailablePage(
+                                icon: Icons.queue_music_rounded,
+                                message: "File d'attente disponible sur l'appareil contrôlé",
+                              )
+                            : _QueuePage(player: player, accent: accent),
                       ],
                     ),
                   )),
@@ -259,10 +372,9 @@ class _PlayerScreenState extends State<PlayerScreen>
             );            // Scaffold
           },              // AnimatedBuilder builder
         );                // AnimatedBuilder
-      },                  // Selector builder
-    );                    // Selector
+      },                  // Selector2 builder
+    );                    // Selector2
   }                       // build()
 }                         // class
 
 // ── Indicateur de page (3 points) ─────────────────────────────────────────────
-

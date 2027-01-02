@@ -13,6 +13,7 @@ import 'package:flutter/services.dart';
 import 'package:share_plus/share_plus.dart';
 import '../providers/downloads_provider.dart';
 import '../providers/connect_controller_provider.dart';
+import '../services/color_service.dart';
 
 
 part 'player/player_main.dart';

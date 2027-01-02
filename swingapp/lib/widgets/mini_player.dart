@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
+import '../providers/connect_controller_provider.dart';
 import '../providers/player_provider.dart';
 import '../screens/player_screen.dart';
 import '../main.dart';
@@ -10,8 +11,9 @@ class MiniPlayer extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Selector<PlayerProvider, String?>(
-      selector: (_, p) => p.currentSong?.hash,
+    return Selector2<PlayerProvider, ConnectControllerProvider, String?>(
+      selector: (_, p, c) =>
+          c.isConnected ? c.currentSong?.hash : p.currentSong?.hash,
       builder: (ctx, hash, _) {
         if (hash == null) return const SizedBox.shrink();
         return RepaintBoundary(child: _MiniPlayerShell(hash: hash));
@@ -26,12 +28,22 @@ class _MiniPlayerShell extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final song = context.select<PlayerProvider, dynamic>((p) => p.currentSong);
+    final connectState = context.select<ConnectControllerProvider,
+        (bool, dynamic, String?)>((c) => (
+      c.isConnected,
+      c.currentSong,
+      c.connectedDeviceName,
+    ));
+    final connected = connectState.$1;
+    final song = connected
+        ? connectState.$2
+        : context.select<PlayerProvider, dynamic>((p) => p.currentSong);
     if (song == null) return const SizedBox.shrink();
 
     // Titre joué depuis le stockage hors ligne (dossier `/offline/`).
-    final isLocal = context.select<PlayerProvider, bool>(
-        (p) => p.isPlayingLocal);
+    final isLocal = connected
+        ? false
+        : context.select<PlayerProvider, bool>((p) => p.isPlayingLocal);
 
     final accent = context.select<PlayerProvider, Color>(
         (p) => p.dynamicColors.accent);
@@ -47,9 +59,20 @@ class _MiniPlayerShell extends StatelessWidget {
       )),
       onHorizontalDragEnd: (d) {
         if (d.primaryVelocity == null) return;
-        final player = context.read<PlayerProvider>();
-        if (d.primaryVelocity! < -300) player.next();
-        if (d.primaryVelocity! >  300) player.previous();
+        final connect = context.read<ConnectControllerProvider>();
+        if (d.primaryVelocity! < -300) {
+          if (connect.isConnected) {
+            connect.next();
+          } else {
+            context.read<PlayerProvider>().next();
+          }
+        } else if (d.primaryVelocity! > 300) {
+          if (connect.isConnected) {
+            connect.previous();
+          } else {
+            context.read<PlayerProvider>().previous();
+          }
+        }
       },
       child: Container(
         clipBehavior: Clip.antiAlias,
@@ -118,7 +141,18 @@ class _MiniPlayerShell extends StatelessWidget {
                           text: song.artist,
                           style: TextStyle(color: Sp.white70),
                         ),
-                      if (isLocal) ...[
+                      if (connected &&
+                          (connectState.$3 ?? '').isNotEmpty) ...[
+                        if ((song.artist as String).isNotEmpty)
+                          const TextSpan(text: ' · '),
+                        TextSpan(
+                          text: connectState.$3!,
+                          style: TextStyle(
+                            color: Sp.g2,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ] else if (isLocal) ...[
                         if ((song.artist as String).isNotEmpty)
                           const TextSpan(text: ' · '),
                         TextSpan(
@@ -145,7 +179,14 @@ class _MiniPlayerShell extends StatelessWidget {
 
               // Next
               GestureDetector(
-                onTap: () => context.read<PlayerProvider>().next(),
+                onTap: () {
+                  final connect = context.read<ConnectControllerProvider>();
+                  if (connect.isConnected) {
+                    connect.next();
+                  } else {
+                    context.read<PlayerProvider>().next();
+                  }
+                },
                 child: Padding(
                   padding: const EdgeInsets.all(6),
                   child: Icon(Icons.skip_next_rounded,
@@ -164,8 +205,12 @@ class _MiniProgressBar extends StatelessWidget {
   const _MiniProgressBar({required this.accent});
   @override
   Widget build(BuildContext context) {
-    final progress = context.select<PlayerProvider, double>(
-        (p) => p.progress.clamp(0.0, 1.0));
+    final connectState = context.select<ConnectControllerProvider,
+        (bool, double)>((c) => (c.isConnected, c.progress));
+    final progress = connectState.$1
+        ? connectState.$2
+        : context.select<PlayerProvider, double>(
+            (p) => p.progress.clamp(0.0, 1.0));
     return SizedBox(
       height: 2.5,
       child: FractionallySizedBox(
@@ -190,12 +235,26 @@ class _MiniPlayBtn extends StatelessWidget {
   const _MiniPlayBtn();
   @override
   Widget build(BuildContext context) {
-    final isPlaying = context.select<PlayerProvider, bool>((p) => p.isPlaying);
-    final isLoading = context.select<PlayerProvider, bool>((p) => p.isLoading);
+    final connectState = context.select<ConnectControllerProvider,
+        (bool, bool)>((c) => (c.isConnected, c.isPlaying));
+    final connected = connectState.$1;
+    final isPlaying = connected
+        ? connectState.$2
+        : context.select<PlayerProvider, bool>((p) => p.isPlaying);
+    final isLoading = connected
+        ? false
+        : context.select<PlayerProvider, bool>((p) => p.isLoading);
     final accent = context.select<PlayerProvider, Color>(
         (p) => p.dynamicColors.accent);
     return GestureDetector(
-      onTap: () => context.read<PlayerProvider>().playPause(),
+      onTap: () {
+        final connect = context.read<ConnectControllerProvider>();
+        if (connect.isConnected) {
+          connect.playPause();
+        } else {
+          context.read<PlayerProvider>().playPause();
+        }
+      },
       child: Padding(
         padding: const EdgeInsets.all(4),
         child: isLoading

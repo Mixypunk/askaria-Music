@@ -21,6 +21,29 @@ class _PageDots extends StatelessWidget {
   );
 }
 
+class _RemoteUnavailablePage extends StatelessWidget {
+  final IconData icon;
+  final String message;
+  const _RemoteUnavailablePage({required this.icon, required this.message});
+
+  @override
+  Widget build(BuildContext ctx) => Center(
+    child: Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 32),
+      child: Column(
+        mainAxisAlignment: MainAxisAlignment.center,
+        children: [
+          Icon(icon, color: Colors.white24, size: 48),
+          const SizedBox(height: 12),
+          Text(message,
+              style: const TextStyle(color: Colors.white54, fontSize: 14),
+              textAlign: TextAlign.center),
+        ],
+      ),
+    ),
+  );
+}
+
 // ── Page Player ────────────────────────────────────────────────────────────────
 class _ProgressBar extends StatefulWidget {
   final Color accent;

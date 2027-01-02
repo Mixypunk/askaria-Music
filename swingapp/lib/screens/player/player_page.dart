@@ -4,10 +4,12 @@ class _PlayerPage extends StatelessWidget {
   final PlayerProvider player;
   final song;
   final Color accent;
+  final bool connected;
   final VoidCallback onLyricsTap;
   const _PlayerPage({
     required this.player, required this.song,
-    required this.accent, required this.onLyricsTap});
+    required this.accent, required this.connected,
+    required this.onLyricsTap});
 
   String _fmt(Duration d) =>
       '${d.inMinutes}:${(d.inSeconds % 60).toString().padLeft(2, '0')}';
@@ -406,37 +408,39 @@ class _PlayerPage extends StatelessWidget {
               Navigator.pop(ctx);
               _showSleepTimer(ctx, player);
             }),
-          ListTile(
-            leading: const Icon(Icons.album_rounded, color: Colors.white70),
-            title: const Text("Aller à l'album",
-                style: TextStyle(color: Colors.white)),
-            onTap: () {
-              Navigator.pop(ctx); // fermer le sheet
-              // Fermer le player et naviguer vers l'album
-              final album = Album(
-                hash: song.albumHash,
-                title: song.album,
-                artist: song.artist,
-                artistHash: song.artistHash,
-                image: song.image ?? '',
-              );
-              Navigator.of(ctx).push(MaterialPageRoute(
-                builder: (_) => AlbumScreen(album: album)));
-            }),
-          ListTile(
-            leading: const Icon(Icons.person_rounded, color: Colors.white70),
-            title: const Text("Aller à l'artiste",
-                style: TextStyle(color: Colors.white)),
-            onTap: () {
-              Navigator.pop(ctx);
-              final artist = Artist(
-                hash: song.artistHash,
-                name: song.artist,
-                image: '${song.artistHash}.webp',
-              );
-              Navigator.of(ctx).push(MaterialPageRoute(
-                builder: (_) => ArtistScreen(artist: artist)));
-            }),
+          if ((song.albumHash as String).isNotEmpty)
+            ListTile(
+              leading: const Icon(Icons.album_rounded, color: Colors.white70),
+              title: const Text("Aller à l'album",
+                  style: TextStyle(color: Colors.white)),
+              onTap: () {
+                Navigator.pop(ctx); // fermer le sheet
+                // Fermer le player et naviguer vers l'album
+                final album = Album(
+                  hash: song.albumHash,
+                  title: song.album,
+                  artist: song.artist,
+                  artistHash: song.artistHash,
+                  image: song.image ?? '',
+                );
+                Navigator.of(ctx).push(MaterialPageRoute(
+                  builder: (_) => AlbumScreen(album: album)));
+              }),
+          if ((song.artistHash as String).isNotEmpty)
+            ListTile(
+              leading: const Icon(Icons.person_rounded, color: Colors.white70),
+              title: const Text("Aller à l'artiste",
+                  style: TextStyle(color: Colors.white)),
+              onTap: () {
+                Navigator.pop(ctx);
+                final artist = Artist(
+                  hash: song.artistHash,
+                  name: song.artist,
+                  image: '${song.artistHash}.webp',
+                );
+                Navigator.of(ctx).push(MaterialPageRoute(
+                  builder: (_) => ArtistScreen(artist: artist)));
+              }),
         ]),
       ),
     );
@@ -476,7 +480,7 @@ class _PlayerPage extends StatelessWidget {
         const SizedBox(height: 6),
 
         // Hint "Voir les paroles" — visible seulement si paroles disponibles
-        if (player.hasLyrics)
+        if (!connected && player.hasLyrics)
           GestureDetector(
             onTap: onLyricsTap,
             child: Row(mainAxisAlignment: MainAxisAlignment.center, children: [
